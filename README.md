@@ -153,7 +153,7 @@ cinnamon config set-api-key YOUR_KEY
 
 ## Notes
 
-**anime movies do not work right now**, we're working on it, but due to the nature of the scrapers we use, its currently not possible to watch anime movies from cinnamon, this will be fixed soon.
+Anime movies now work (both sub and dub). Use `--sub` or `--dub` to pick your translation, or just run the command and it will ask.
 
 This project is mostly vibe coded and our lazy ass didnt even write more than 300 lines of code.
 feel free to give us feedback so we can improve this project and make it as good as possible.

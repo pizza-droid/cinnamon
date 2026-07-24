@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import socket
+import subprocess
 import time as _time
 import contextlib
 from typing import Optional, Tuple
@@ -40,7 +41,7 @@ def _force_ipv4():
         socket.getaddrinfo = orig
 
 
-def _new_session(ua=UA, origin="https://youtu-chan.com"):
+def _new_session(ua=UA, origin="https://mkissa.to"):
     """Build a requests.Session with retries and IPv4-biased DNS."""
     s = requests.Session()
     s.headers.update({"User-Agent": ua, "Origin": origin})
@@ -78,14 +79,16 @@ _BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 # Last known good values, only used when the runtime fetch fails.
-# Rotated 2026-07; the runtime fetch (_aa_fetch) overrides these with live
-# values from the site so the token stays valid between code updates.
-_FALLBACK_EPOCH = 4130
-_FALLBACK_MASK = "4e600edee179ef01e61d9e322afb6418efb0ea4a33e798adcb62edc5e885423b"
-_FALLBACK_PART_B = "eu1Ih9XG2JYVqkp8XDkLzBEOIOEUQwCILJLs+ifdpeA="
-_FALLBACK_QUERY_HASH = "d405d0edd690624b66baba3068e0edc3ac90f1597d898a1ec8db4e5c43c00fec"
+# Updated 2026-07-24 (epoch 6885); the runtime fetch (_aa_fetch) overrides
+# these with live values from the site so the token stays valid between
+# code updates.
+_FALLBACK_EPOCH = 6885
+_FALLBACK_MASK = "70bb5e6260e19a806b3609dc0b6eb718899b09edbd0c23703a5de00e544de128"
+_FALLBACK_PART_B = "j6t9AsXnwTdE9yEr5MuzNTbWvG9YyaQkPd+FnD47XvA="
+_FALLBACK_QUERY_HASH = "1d724f8b7e14b624bf96bd43b88dbb68253e503c40d6d0c6b5a73c9a6d149f2b"
 # Static legacy key AllAnime also signs tobeparsed with, depending on rotation.
 _RESP_STATIC_KEY = hashlib.sha256(b"Xot36i3lK3:v1").digest()
+_BUILD_ID = "64"
 
 _crypto_cache = None  # (expires_ms, epoch, key, mask, query_hash)
 
@@ -130,7 +133,8 @@ def _aa_fetch():
     """Fetch (expires_ms, epoch, key, mask, query_hash) from the live site."""
     try:
         s = _new_session(ua=_BROWSER_UA, origin="https://mkissa.to")
-        html = s.get(_MKISSA_URL, timeout=10).text
+        with _force_ipv4():
+            html = s.get(_MKISSA_URL, timeout=10).text
         aa = json.loads(re.search(r"window\.__aaCrypto\s*=\s*(\{.*?\})", html).group(1))
         part_b, epoch = aa["partB"], int(aa["epoch"])
         expires = max(aa.get("switchAt", 0) + aa.get("graceMs", 0),
@@ -140,17 +144,31 @@ def _aa_fetch():
 
         app = re.search(r"_app/immutable/(entry/app\.[^\"']+\.js)", html)
         if app:
-            app_js = s.get(_CDN_IMMUTABLE + app.group(1), timeout=10).text
+            with _force_ipv4():
+                app_js = s.get(_CDN_IMMUTABLE + app.group(1), timeout=10).text
             for chunk in re.findall(
                 r"chunks/[A-Za-z0-9_\-]+\.js", app_js
             ):
-                js = s.get(_CDN_IMMUTABLE + chunk, timeout=10).text
+                with _force_ipv4():
+                    js = s.get(_CDN_IMMUTABLE + chunk, timeout=10).text
                 if "__aaCrypto" not in js:
                     continue
                 masks = re.findall(r"[0-9a-f]{64}", js)
                 if len(masks) == 1:
                     mask = masks[0]
-                    qh = _aa_source_query_hash(js) or _FALLBACK_QUERY_HASH
+                    # Compute the query hash from the resolved inline query
+                    # string (which handles whatever template shape the JS
+                    # chunk currently uses), rather than from regex-extracted
+                    # template placeholders that may break when the chunk is
+                    # updated.  Fall back to the hardcoded hash if resolution
+                    # fails (the server will reject the request with
+                    # AA_CRYPTO_MISSING but that is recoverable).
+                    try:
+                        import hashlib
+                        qstr = _aa_source_query_string()
+                        qh = hashlib.sha256(qstr.encode()).hexdigest()
+                    except Exception:
+                        qh = _FALLBACK_QUERY_HASH
                 break
 
         # If the mask could not be scraped, fall back to the last known good
@@ -178,8 +196,8 @@ def _aa_current() -> Tuple[int, bytes, str]:
 def _aa_build_token() -> Tuple[str, str, bytes]:
     epoch, key, query_hash = _aa_current()
     ts = int(_time.time() * 1000) // 300000 * 300000
-    payload = {"v": 1, "ts": ts, "epoch": epoch, "qh": query_hash}
-    iv = hashlib.sha256(f"{epoch}:{query_hash}:{ts}".encode()).digest()[:12]
+    payload = {"v": 1, "ts": ts, "epoch": epoch, "buildId": _BUILD_ID, "qh": query_hash}
+    iv = hashlib.sha256(f"{epoch}:{_BUILD_ID}:{query_hash}:{ts}".encode()).digest()[:12]
     from Crypto.Cipher import AES
     cipher = AES.new(key, AES.MODE_GCM, nonce=iv)
     ciphertext, tag = cipher.encrypt_and_digest(
@@ -272,15 +290,18 @@ def _aa_source_query_string():
         return _SOURCE_QUERY_CACHE[1]
     s = _new_session(ua=_BROWSER_UA, origin="https://mkissa.to")
     try:
-        html = s.get(_MKISSA_URL, timeout=10).text
+        with _force_ipv4():
+            html = s.get(_MKISSA_URL, timeout=10).text
         app = re.search(r"_app/immutable/(entry/app\.[^\"']+\.js)", html)
         if not app:
             raise ValueError("no app entry")
-        app_js = s.get(_CDN_IMMUTABLE + app.group(1), timeout=10).text
+        with _force_ipv4():
+            app_js = s.get(_CDN_IMMUTABLE + app.group(1), timeout=10).text
         chunk_urls = re.findall(r"chunks/[A-Za-z0-9_\-]+\.js", app_js)
         js = ""
         for cu in chunk_urls:
-            c = s.get(_CDN_IMMUTABLE + cu, timeout=10).text
+            with _force_ipv4():
+                c = s.get(_CDN_IMMUTABLE + cu, timeout=10).text
             if "sourceUrls" in c:
                 js = c
                 break
@@ -331,14 +352,17 @@ def _aa_source_query_string():
         )
 
 
-def _gql_src_inline(session, variables, aa_req):
+def _gql_src_inline(session, variables, aa_req, query_hash=None):
     global _LAST_REQUEST
     elapsed = _time.time() - _LAST_REQUEST
     if elapsed < 3.5:
         _time.sleep(3.5 - elapsed)
     query = _aa_source_query_string()
+    if query_hash is None:
+        query_hash = hashlib.sha256(query.encode()).hexdigest()
+    extensions = {"persistedQuery": {"version": 1, "sha256Hash": query_hash}, "aaReq": aa_req}
     body = json.dumps(
-        {"query": query, "variables": variables, "extensions": {"aaReq": aa_req}},
+        {"query": query, "variables": variables, "extensions": extensions},
         ensure_ascii=False, separators=(",", ":"),
     )
     try:
@@ -360,9 +384,9 @@ def _allanime_episodes(session, show_id):
     return data.get("data", {}).get("show", {}).get("availableEpisodesDetail", {})
 
 def _allanime_sources(session, show_id, ep_str, tt="sub"):
-    token, key = _aa_build_token()[1], _aa_build_token()[2]
+    query_hash, token, key = _aa_build_token()
     variables = {"showId": show_id, "translationType": tt, "episodeString": ep_str}
-    data = _gql_src_inline(session, variables, token)
+    data = _gql_src_inline(session, variables, token, query_hash=query_hash)
     if isinstance(data, dict):
         tp = data.get("data", {}).get("tobeparsed", "")
         if not tp and data.get("errors"):
@@ -497,7 +521,7 @@ def _clock_stream(session, clock_url):
             if isinstance(links, list) and links:
                 first = links[0]
                 if isinstance(first, dict):
-                    return first.get("url") or first.get("file")
+                    return first.get("url") or first.get("file") or first.get("link")
                 if isinstance(first, str):
                     return first
     # Some clocks return the bare URL as text.
@@ -588,7 +612,37 @@ class AnimeScraper(BaseScraper):
             except Exception:
                 pass
 
-        # 3) Any other directly-playable http(s) URL (already-resolved media:
+                # 3) yt-dlp fallback for embed pages (ok.ru, …).
+        for src in sources:
+            if _time.time() >= deadline:
+                break
+            url = src.get("sourceUrl", "")
+            if not url or not url.startswith("http"):
+                continue
+            low = url.split("?")[0].lower()
+            if low.endswith((".m3u8", ".mp4", ".m4v", ".mkv", ".mov", ".webm")) or ".m3u8" in url:
+                continue
+            try:
+                proc = subprocess.run(
+                    ["yt-dlp", "-g", "--no-warnings", url],
+                    capture_output=True, text=True, timeout=10,
+                )
+                out = proc.stdout.strip()
+                if out:
+                    first = out.split("\n")[0]
+                    stripped_src = url.removeprefix("https://www.").removeprefix("http://www.").removeprefix("https://").removeprefix("http://")
+                    stripped_dst = first.removeprefix("https://www.").removeprefix("http://www.").removeprefix("https://").removeprefix("http://")
+                    if stripped_src != stripped_dst:
+                        return ScraperResult(
+                            title=f"{show_name} E{episode:02d} ({label}) [ytdlp]",
+                            m3u8_url=first,
+                            referer="https://allanime.day/",
+                            user_agent=UA,
+                        )
+            except Exception:
+                pass
+
+        # 4) Any other directly-playable http(s) URL (already-resolved media:
         #    .m3u8 / .mp4 / .m4v / .mkv). Embed pages are NOT playable, so we
         #    only accept URLs that end in a known media extension (or carry an
         #    HLS query). Bare provider pages (.com/e/...) are skipped so the

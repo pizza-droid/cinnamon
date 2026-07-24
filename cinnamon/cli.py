@@ -459,8 +459,6 @@ def _play_with_menu(show, season_num, ep_start, ep_end, ep_name, scraper, player
             questionary.Choice(title="Previous episode", value="prev"),
             questionary.Choice(title="Replay", value="replay"),
         ]
-        if scraper == "anime":
-            choices.append(questionary.Choice(title="Next season \u2192", value="next_season"))
         choices += [
             questionary.Choice(title="Change quality", value="quality"),
             questionary.Choice(title="Quit", value="quit"),
@@ -480,29 +478,6 @@ def _play_with_menu(show, season_num, ep_start, ep_end, ep_name, scraper, player
             ep_name = f"S{season_num:02d}E{ep_num:02d}"
         elif choice == "replay":
             pass
-        elif choice == "next_season":
-            try:
-                from .anilist import find_sequel as _find_sequel
-                sequel = _find_sequel(show.get("name", ""))
-                if not sequel:
-                    _print_error("No next season found on AniList.")
-                    continue
-                from .scrapers.anime import _find_show as _aa_find, _allanime_episodes as _aa_eps
-                import requests as _req
-                _as = _req.Session()
-                _as.headers.update({"User-Agent": "Mozilla/5.0"})
-                _aid = _aa_find(_as, sequel["name"])
-                if not _aid:
-                    _print_error(f"No match for \"{sequel['name']}\" on allanime.")
-                    continue
-                _ed = _aa_eps(_as, _aid)
-                if not _ed:
-                    _print_error("No episode data from allanime.")
-                    continue
-                _run_anime_flow(sequel["name"], _ed, player=player, quality=quality, info_only=info_only, download=download)
-                return
-            except Exception as _e:
-                _print_error("Failed to load next season.", str(_e))
         elif choice == "quality":
             try:
                 quality = _select(
@@ -1650,12 +1625,36 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
     if show.get("format") == "MOVIE":
         console.print(f"  [{theme['info']}]Anime movie — playing directly[/{theme['info']}]")
         show_dict = {"name": show_name, "id": 0}
-        proc = _resolve_and_play(show_dict, None, 1, show_name, "anime", player, quality, info_only, download)
+
+        if prefer_sub and prefer_dub:
+            _print_info("Both --sub and --dub given; ignoring and asking.")
+            prefer_sub = prefer_dub = False
+
+        from .scrapers.anime import _find_show, _allanime_episodes
+        import requests as _req
+        session = _req.Session()
+        session.headers.update({"User-Agent": "Mozilla/5.0"})
+        allanime_id = _find_show(session, show_name)
+        tt = "sub"
+        if allanime_id:
+            eps = _allanime_episodes(session, allanime_id)
+            tt_keys = [k for k in eps if eps[k]]
+            if prefer_sub and "sub" in tt_keys:
+                tt = "sub"
+            elif prefer_dub and "dub" in tt_keys:
+                tt = "dub"
+            elif "sub" in tt_keys and len(tt_keys) > 1:
+                try:
+                    tt = _select("Translation:", choices=[
+                        questionary.Choice(title=k, value=k) for k in tt_keys
+                    ], default="sub")
+                except Exception:
+                    tt = "sub"
+            elif tt_keys:
+                tt = tt_keys[0]
+
+        proc = _resolve_and_play(show_dict, None, 1, show_name, "anime", player, quality, info_only, download, translation=tt)
         if proc is None and not info_only and not download:
-            # allanime has no playable source for this movie (e.g. its obfuscated
-            # streamer link can't be decoded, or it only offers iframe embeds with
-            # no direct mp4). Fall back to the webstream scraper via the movie's
-            # TMDB id so the film still plays.
             tmdb_id = _anime_movie_tmdb_id(show_name, year=(show.get("startDate") or {}).get("year"))
             if tmdb_id:
                 _print_info(f"allanime has no direct stream — using [bold]webstream[/bold] for the movie.")
