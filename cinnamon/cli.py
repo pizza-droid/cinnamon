@@ -1938,6 +1938,156 @@ def update():
 
 
 # ---------------------------------------------------------------------------
+# schedule
+# ---------------------------------------------------------------------------
+
+
+@cli.group(invoke_without_command=True)
+@click.pass_context
+def schedule(ctx):
+    """Show this week's trending TV shows and movies (requires TMDB key)."""
+    if ctx.invoked_subcommand is None:
+        _schedule_impl()
+
+
+@schedule.command()
+@click.option("--days", type=int, default=7, help="Days ahead (default 7)")
+@_handle_errors
+def anime(days):
+    """Show anime airing schedule from AniList (no API key needed)."""
+    from .anilist import get_schedule
+    import datetime
+
+    entries = get_schedule(days=days)
+    if not entries:
+        _print_info(f"No anime airing in the next {days} day(s).")
+        return
+
+    now = datetime.datetime.now()
+
+    def _day_key(entry):
+        dt = datetime.datetime.fromtimestamp(entry["airing_at"])
+        return dt.date()
+
+    def _day_label(d):
+        diff = (d - now.date()).days
+        if diff == 0:
+            return "Today"
+        if diff == 1:
+            return "Tomorrow"
+        return d.strftime("%a %b %d")
+
+    by_day = {}
+    for e in entries:
+        d = _day_key(e)
+        by_day.setdefault(d, []).append(e)
+
+    for day in by_day:
+        by_day[day].sort(key=lambda x: (-(x.get("score") or 0), -(x.get("popularity") or 0)))
+
+    sorted_days = list(reversed(sorted(by_day.keys())))
+
+    theme = get_theme()
+    heading = f"[bold {theme['accent']}]Anime Schedule — next {days} day{'s' if days != 1 else ''}[/bold {theme['accent']}]"
+    console.print(Panel(heading, border_style=theme["border"]))
+
+    for i, day in enumerate(sorted_days):
+        entries = by_day[day]
+
+        def _est_delay(pop):
+            if pop >= 50000:
+                return 45
+            if pop >= 10000:
+                return 90
+            if pop >= 2000:
+                return 180
+            return 360
+
+        day_table = Table(border_style="dim", show_header=False, box=None, padding=(0, 1, 0, 0))
+        day_table.add_column("Time", no_wrap=True)
+        day_table.add_column("Title", no_wrap=False)
+        day_table.add_column("Ep", style="yellow", width=6, no_wrap=True)
+
+        for e in entries:
+            dt = datetime.datetime.fromtimestamp(e["airing_at"])
+            time_label = dt.strftime("%I:%M %p")
+            title = (e.get("title_english") or e.get("title_romaji") or "?")
+            if len(title) > 55:
+                title = title[:52] + "..."
+            ep = e.get("episode")
+            fmt = e.get("format", "")
+            ep_label = f"E{ep}" if ep and fmt != "MOVIE" else "—"
+            ready_dt = dt + datetime.timedelta(minutes=_est_delay(e.get("popularity", 0)))
+            time_label = f"[cyan]{time_label}[/] ~[dim]{ready_dt.strftime('%I:%M %p')}[/]"
+            day_table.add_row(time_label, title, ep_label)
+
+        day_panel = Panel(
+            day_table,
+            title=f"[bold {theme['accent']}]{_day_label(day)}[/bold {theme['accent']}]",
+            border_style=theme["border"],
+            padding=(0, 1),
+        )
+        console.print(day_panel)
+        if i < len(sorted_days) - 1:
+            console.print()
+
+
+def _schedule_impl():
+    try:
+        tmdb = _get_tmdb()
+    except MissingAPIKey:
+        _print_info("A TMDB API key is required for the 'schedule' command.")
+        _print_info("  Run: cinnamon config set-api-key <key>")
+        _print_info("  Or use: cinnamon schedule anime (no key needed)")
+        return
+
+    if isinstance(tmdb, EmbedClient):
+        _print_info("A TMDB API key is required for the 'schedule' command.")
+        _print_info("  Run: cinnamon config set-api-key <key>")
+        _print_info("  Or use: cinnamon schedule anime (no key needed)")
+        return
+
+    theme = get_theme()
+    console.print(Panel(
+        f"[bold {theme['accent']}]Trending This Week[/bold {theme['accent']}]",
+        border_style=theme["border"],
+    ))
+
+    table = Table(border_style="dim")
+    table.add_column("Title")
+    table.add_column("Date", style="cyan")
+    table.add_column("Type", style="green")
+    table.add_column("Rating", style="yellow")
+
+    tv_data = tmdb.get_trending("tv", "week")
+    movie_data = tmdb.get_trending("movie", "week")
+
+    rows = []
+    for item in tv_data.get("results", []):
+        rows.append({
+            "title": item.get("name", "?"),
+            "date": item.get("first_air_date", ""),
+            "type": "TV",
+            "rating": item.get("vote_average", 0),
+        })
+    for item in movie_data.get("results", []):
+        rows.append({
+            "title": item.get("title", "?"),
+            "date": item.get("release_date", ""),
+            "type": "Movie",
+            "rating": item.get("vote_average", 0),
+        })
+
+    rows.sort(key=lambda r: r["rating"], reverse=True)
+
+    for r in rows:
+        rating_str = f"{r['rating']:.1f}" if r["rating"] else "—"
+        table.add_row(r["title"], r["date"][:10], r["type"], rating_str)
+
+    console.print(table)
+
+
+# ---------------------------------------------------------------------------
 # history
 # ---------------------------------------------------------------------------
 

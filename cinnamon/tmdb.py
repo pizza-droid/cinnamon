@@ -81,3 +81,6 @@ class TMDBClient:
 
     def search_movie(self, query):
         return self._request("/search/movie", {"query": query})
+
+    def get_trending(self, media_type="all", time_window="week"):
+        return self._request(f"/trending/{media_type}/{time_window}")
