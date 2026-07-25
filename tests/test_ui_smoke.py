@@ -206,7 +206,7 @@ def test_setup_wizard():
     import webbrowser
     webbrowser.open = lambda *a, **k: True
     c._setup_api_key = lambda: "fakekey"
-    _run("setup", ["setup"], "")
+    _run("setup", ["setup"], "y\n")
 
 
 def test_tui_command_dead():

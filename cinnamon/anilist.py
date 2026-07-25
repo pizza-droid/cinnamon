@@ -120,6 +120,39 @@ query ($page: Int, $perPage: Int, $airingAtGreater: Int, $airingAtLesser: Int) {
 """
 
 
+_MEDIA_AIRING_QUERY = """
+query ($mediaId: Int) {
+  Page(page: 1, perPage: 100) {
+    airingSchedules(mediaId: $mediaId, sort: EPISODE) {
+      airingAt
+      episode
+      timeUntilAiring
+    }
+  }
+}
+"""
+
+
+def get_media_airing(media_id):
+    """Return list of {airingAt, episode, timeUntilAiring} for a given media ID."""
+    try:
+        resp = requests.post(
+            API,
+            json={"query": _MEDIA_AIRING_QUERY, "variables": {"mediaId": media_id}},
+            timeout=15,
+            headers={"User-Agent": UA, "Content-Type": "application/json", "Accept": "application/json"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data.get("data", {}).get("Page", {}).get("airingSchedules", [])
+    except requests.ConnectionError:
+        return []
+    except requests.Timeout:
+        return []
+    except requests.HTTPError:
+        return []
+
+
 def get_schedule(days=7):
     now = int(_time.time())
     end = now + (days * 86400)

@@ -404,48 +404,90 @@ def _allanime_sources(session, show_id, ep_str, tt="sub"):
         raise ScraperNoStreamError("allanime", "No stream data for this episode (source may be unavailable)")
     return episode.get("sourceUrls", [])
 
+def _normalize_quotes(text: str) -> str:
+    """Replace fancy/curly quotes with straight ASCII equivalents."""
+    return text.replace("\u2018", "'").replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"').replace("\u2013", "-").replace("\u2014", "--")
+
+
+def _simplify_query(text: str) -> str:
+    """Strip common punctuation that allanime's search may choke on."""
+    import re
+    return re.sub(r"[!?.,;:()\[\]{}@#$%^&*+=~`<>|/\\]", "", text).strip()
+
+
+def _normalize_name(s):
+    """Normalize Unicode characters commonly used in anime titles to ASCII."""
+    return s.replace("\u00d7", "x")  # multiplication sign → x
+
 def _find_show(session, name):
-    results = _allanime_search(session, name)
+    name = _normalize_quotes(name)
+
+    # Try the original query, then a simplified version without punctuation.
+    queries = [name]
+    simplified = _simplify_query(name)
+    if simplified != name:
+        queries.append(simplified)
+
+    results = None
+    for q in queries:
+        results = _allanime_search(session, q)
+        if results:
+            break
     if not results:
         return None
-    q = name.lower().strip()
+
+    q = _normalize_name(name.lower().strip())
+    # Exact match first
     for r in results:
         rn = r.get("name", "").lower().strip()
         if q == rn:
             return r["_id"]
-    q_words = frozenset(w for w in re.split(r"\W+", q) if len(w) > 2)
-    best_sub = None
-    best_sub_diff = float("inf")
-    for r in results:
-        rn = r.get("name", "").lower().strip()
-        r_words = set(re.split(r"\W+", rn))
-        shared = q_words & r_words
-        if len(shared) >= max(len(q_words) * 0.5, 1) or rn in q or q in rn:
-            diff = abs(len(rn) - len(q))
-            if diff < best_sub_diff:
-                best_sub_diff = diff
-                best_sub = r["_id"]
-    if best_sub:
-        return best_sub
 
-    q_has_movie = bool(re.search(r"\b(?:movie|film)\b", q))
-    q_words = frozenset(w for w in re.split(r"[^\w]+", q) if len(w) > 2)
-    scored = []
+    # Collect episode totals once
+    ep_info = {}  # _id -> total
     for r in results:
-        rn = r.get("name", "").lower().strip()
-        r_words = set(re.split(r"[^\w]+", rn))
-        overlap = len(q_words & r_words)
-        all_match = q_words <= r_words
-        has_suffix = bool(re.search(r"\b(?:part|season|special|cour|ova|movie|film)\s*\d*\b", rn))
-        if q_has_movie:
-            suffix_bonus = 1 if has_suffix else 0
+        ep_data = r.get("availableEpisodes", {})
+        if isinstance(ep_data, dict):
+            total = sum(int(v) for v in ep_data.values() if isinstance(v, (int, str)) and str(v).isdigit())
         else:
-            suffix_bonus = 0 if has_suffix else 1
-        extra_words = len(r_words - q_words)
-        name_len = len(rn)
-        scored.append((overlap, all_match, suffix_bonus, extra_words, name_len, r["_id"]))
-    scored.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3], x[4]))
-    return scored[0][5]
+            total = 0
+        ep_info[r["_id"]] = total
+
+    # Shortcut: if one result has dramatically more episodes than all others
+    # (5x the next best) and at least 50 total episodes, it's likely the main
+    # series under an abbreviated name (e.g. "1P" = One Piece, 1171 eps).
+    ranked = sorted(ep_info.items(), key=lambda x: -x[1])
+    if len(ranked) >= 2 and ranked[0][1] >= 50 and ranked[0][1] > ranked[1][1] * 5:
+        return ranked[0][0]
+
+    # Split query into significant words (len > 1)
+    q_words = frozenset(w for w in re.split(r"\W+", q) if len(w) > 1)
+
+    # Score each result by word overlap, episode count, name closeness
+    scored = []
+    scored_single = []
+    for r in results:
+        rn_raw = r.get("name", "").lower().strip()
+        rn = _normalize_name(rn_raw)
+        r_words = set(re.split(r"\W+", rn))
+        shared = q_words & r_words if q_words else frozenset()
+        word_score = len(shared)
+        ep_total = ep_info.get(r["_id"], 0)
+        cond_multi = len(q_words) >= 2 and word_score >= max(len(q_words) // 2, 2)
+        if cond_multi:
+            scored.append((word_score * 20 + min(ep_total, 9999), r["_id"]))
+        elif len(q_words) < 2 and (
+            q.replace(" ", "") in rn.replace(" ", "") or rn.replace(" ", "") in q.replace(" ", "")
+        ):
+            scored_single.append((ep_total, r["_id"]))
+
+    if scored or scored_single:
+        if scored:
+            scored.sort(key=lambda x: -x[0])
+            return scored[0][1]
+        # Single-word path: return highest-episode-count match
+        scored_single.sort(key=lambda x: -x[0])
+        return scored_single[0][1]
 
 def _extract_mp4upload(session, embed_url):
     resp = session.get(embed_url, timeout=TIMEOUT)
@@ -551,7 +593,7 @@ class AnimeScraper(BaseScraper):
 
         if _time.time() >= deadline:
             raise ScraperNoStreamError(self.name, "Timeout searching allanime")
-        show_id = _find_show(session, show_name)
+        show_id = episode_info.get("allanime_id") or _find_show(session, show_name)
         if not show_id:
             raise ScraperNoStreamError(self.name, f'No allanime match for "{show_name}"')
 
