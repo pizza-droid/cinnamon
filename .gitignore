@@ -22,3 +22,4 @@ cinnamon.egg-info/
 *.part
 
 AGENTS.md
+.playwright-mcp/

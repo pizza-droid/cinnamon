@@ -125,6 +125,10 @@ class DuloScraper(BaseScraper):
         for ev, data in _parse_sse(text):
             if ev == "sources":
                 sources.extend(data.get("sources", []) or [])
+            elif ev == "error" and isinstance(data, dict):
+                code = data.get("code") or data.get("error")
+                if code:
+                    raise ScraperNoStreamError(self.name, f"dulo error: {code}")
 
         if not sources:
             raise ScraperNoStreamError(self.name, "No sources returned")

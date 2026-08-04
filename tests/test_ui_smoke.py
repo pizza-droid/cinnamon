@@ -336,6 +336,41 @@ data: {"type":"accepted","requestId":"x"}
         pass
 
 
+def test_dulo_sse_error_event():
+    import cinnamon.scrapers.dulo as sd
+    from cinnamon.errors import ScraperNoStreamError
+    fake = _FakeSession()
+    fake.routes = {
+        "https://dulo.cx/api/source": 'event: error\ndata: {"code":"forbidden_origin","error":"Origin not allowed"}\n\n',
+    }
+    sd.requests.Session = lambda: fake
+    try:
+        sd.DuloScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
+        assert False, "expected ScraperNoStreamError"
+    except ScraperNoStreamError as e:
+        assert "forbidden_origin" in str(e), str(e)
+
+
+def test_dulo_session_403():
+    import cinnamon.scrapers.dulo as sd
+    from cinnamon.errors import ScraperNoStreamError
+    fake = _FakeSession()
+    fake.routes = {"https://dulo.cx/api/session": "{}"}
+    fake._403 = True
+    orig = fake.get
+    def get(url, **kw):
+        if fake._403 and "session" in url:
+            return _Resp("forbidden", status=403)
+        return orig(url, **kw)
+    fake.get = get
+    sd.requests.Session = lambda: fake
+    try:
+        sd.DuloScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
+        assert False, "expected ScraperNoStreamError"
+    except ScraperNoStreamError:
+        pass
+
+
 def test_nova_resolve_tv_with_subtitle():
     import cinnamon.scrapers.nova as sn
     _fake_requests(sn, {
@@ -513,6 +548,8 @@ def main():
     test_dulo_resolve_movie()
     test_dulo_resolve_tv()
     test_dulo_no_sources()
+    test_dulo_sse_error_event()
+    test_dulo_session_403()
     test_nova_resolve_tv_with_subtitle()
     test_pressplayz_resolve_movie()
     test_pressplayz_not_encoded()
