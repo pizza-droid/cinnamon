@@ -689,11 +689,6 @@ def _handle_search_selection(show: dict, season: int | None, ep_str: str | None,
         _play_with_menu(show, season, ep_start, ep_end, f"S{season:02d}E{ep_start:02d}", scraper, player, quality, info_only, download)
         return None
 
-    theme = get_theme()
-    console.clear()
-    show_name = show.get("name", "?")
-    console.print(Panel(f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]", border_style=theme["border"]))
-
     return _interactive_episode_picker(tmdb, show, scraper, player, quality, info_only, download, ep_start, ep_end)
 
 
@@ -1357,6 +1352,7 @@ def search(query, media_type, season, ep_str, scraper, player, quality, download
     # Use unified search - include anime results unless media_type is explicitly set
     tmdb_only = media_type is not None
     while True:
+        console.clear()
         show = _run_unified_search(query_str, tmdb_only=tmdb_only)
 
         if not show or show == _BACK:
@@ -1418,6 +1414,7 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
     # If query provided but no type, use unified search
     if query and media_type is None:
         while True:
+            console.clear()
             show = _run_unified_search(query.strip().replace("'", ""))
             if not show or show == _BACK:
                 return
@@ -1447,6 +1444,7 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
     # Explicit TV request (or a TMDB id with no type hint).
     if media_type == "tv" or (tmdb_id and media_type is None):
         while True:
+            console.clear()
             if tmdb_id:
                 # Explicit id given: skip the TMDB metadata lookup (no API key
                 # needed); the scraper resolves the stream from the id.
@@ -1483,6 +1481,7 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
         return
     query = query.strip()
     while True:
+        console.clear()
         show = _run_unified_search(query.replace("'", ""))
         if not show or show == _BACK:
             return
@@ -1507,7 +1506,10 @@ def _interactive_episode_picker(tmdb, show, scraper, player, quality, info_only,
         _print_error(f"No season data for {show_name}.")
         return None
 
+    theme = get_theme()
     while True:
+        console.clear()
+        console.print(Panel(f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]", border_style=theme["border"]))
         if total == 1:
             season_num = 1
             console.print(f"  [dim]Only one season — using Season 1[/dim]")
@@ -2073,6 +2075,7 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
     results.sort(key=lambda m: (_relevance(m), _title(m).lower()))
 
     while True:  # ESC from the flow below re-shows this picker
+        console.clear()
         show = _pick_with_arrows(results, _title, _year, "Select an anime:")
 
         if not show:
@@ -2134,9 +2137,6 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                     pass
             return
 
-        console.clear()
-        console.print(Panel(f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]", border_style=theme["border"]))
-
         from .history import get_history as _get_history
         if not ep_str:
             entries = _get_history(show_name)
@@ -2156,32 +2156,32 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                     if resume:
                         ep_str = str(resume_ep)
 
-        from .scrapers.anime import _find_show, _anidb_episodes
-        import requests as _req
+            from .scrapers.anime import _find_show, _anidb_episodes
+            import requests as _req
 
-        session = _req.Session()
-        session.headers.update({"User-Agent": "Mozilla/5.0"})
+            session = _req.Session()
+            session.headers.update({"User-Agent": "Mozilla/5.0"})
 
-        anidb_id = _find_show(session, show_name)
-        if not anidb_id:
-            anidb_id = _find_show_anidb(session, show)
-        if not anidb_id:
-            _print_error(f"No match for \"{show_name}\" on anidb.")
-            return
+            anidb_id = _find_show(session, show_name)
+            if not anidb_id:
+                anidb_id = _find_show_anidb(session, show)
+            if not anidb_id:
+                _print_error(f"No match for \"{show_name}\" on anidb.")
+                return
 
-        episodes_detail = _anidb_episodes(session, anidb_id)
-        if not episodes_detail:
-            _print_error("No episode data from anidb.")
-            return
+            episodes_detail = _anidb_episodes(session, anidb_id)
+            if not episodes_detail:
+                _print_error("No episode data from anidb.")
+                return
 
-        if prefer_sub and prefer_dub:
-            _print_info("Both --sub and --dub given; ignoring and asking.")
-            prefer_sub = prefer_dub = False
-        translation = "sub" if prefer_sub else ("dub" if prefer_dub else None)
-        outcome = _run_anime_flow(show_name, episodes_detail, season, ep_str, player, quality, info_only, download, translation=translation, anidb_id=anidb_id, anilist_id=show.get("id"))
-        if outcome != _BACK:
-            return
-        # ESC unwound out of the anime flow — re-show the AniList picker.
+            if prefer_sub and prefer_dub:
+                _print_info("Both --sub and --dub given; ignoring and asking.")
+                prefer_sub = prefer_dub = False
+            translation = "sub" if prefer_sub else ("dub" if prefer_dub else None)
+            outcome = _run_anime_flow(show_name, episodes_detail, season, ep_str, player, quality, info_only, download, translation=translation, anidb_id=anidb_id, anilist_id=show.get("id"))
+            if outcome != _BACK:
+                return
+            # ESC unwound out of the anime flow — re-show the AniList picker.
 
 
 def _anime_movie_tmdb_id(show_name, year=None):
@@ -2323,7 +2323,10 @@ def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
         except Exception:
             airing_schedule = []
 
+    theme = get_theme()
     while True:  # season level
+        console.clear()
+        console.print(Panel(f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]", border_style=theme["border"]))
         if season is None:
             season_keys = sorted(parsed.keys())
             if len(season_keys) > 1:
@@ -2352,6 +2355,8 @@ def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
 
         revisiting = False
         while True:  # translation level
+            console.clear()
+            console.print(Panel(f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]", border_style=theme["border"]))
             if not revisiting and arg_translation and arg_translation in tt_keys:
                 tt = arg_translation
             elif "sub" in tt_keys and len(tt_keys) > 1:
