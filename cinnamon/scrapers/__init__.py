@@ -9,7 +9,11 @@ from .base import BaseScraper
 from .webstream import WebStreamScraper
 from .anime import AnimeScraper
 from .anikoto import AnikotoScraper
-_BUILTIN_SCRAPERS = [WebStreamScraper, AnimeScraper, AnikotoScraper]
+from .dulo import DuloScraper
+from .nova import NovaScraper
+from .pressplayz import PressPlayzScraper
+from .cornclick import CornClickScraper
+_BUILTIN_SCRAPERS = [WebStreamScraper, AnimeScraper, AnikotoScraper, DuloScraper, NovaScraper, PressPlayzScraper, CornClickScraper]
 
 _OPTIONAL_SCRAPERS = {
     "vidsrc": {

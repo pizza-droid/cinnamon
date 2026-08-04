@@ -124,6 +124,10 @@ cinnamon search "Breaking Bad" -d -e 1-5
 | `webstream` | TV shows & movies from vixsrc.to and vidlink.pro (HLS) |
 | `anime` | Anime from anidb.app (HLS, sub & dub) |
 | `anikoto` | Anime from anikototv.to (HLS, sub & dub, auto-fallback for anime) |
+| `dulo` | TV shows & movies from dulo.cx (own Cloudflare worker CDN, HLS) |
+| `nova` | TV shows & movies from novahd.cc (direct CDN HLS + subtitles) |
+| `pressplayz` | TV shows & movies from vidspark.to (pressplayz's main server; limited catalog) |
+| `cornclick` | TV shows & movies from cornclick.com (direct HLS via CDN proxy) |
 
 
 **Optional (install with `cinnamon install <name>`):**
