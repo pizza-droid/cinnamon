@@ -1,12 +1,7 @@
-import base64
-import hashlib
-import json
 import re
 import socket
-import subprocess
 import time as _time
 import contextlib
-from typing import Optional, Tuple
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -21,7 +16,7 @@ from .base import BaseScraper, ScraperResult
 def _force_ipv4():
     """Temporarily make getaddrinfo prefer IPv4.
 
-    allanime's API is served behind Cloudflare which publishes AAAA (IPv6)
+    anidb.app is served behind Cloudflare which publishes AAAA (IPv6)
     records first. On hosts without working IPv6, Python's getaddrinfo can
     intermittently fail with 'Errno 11002 getaddrinfo failed', so we bias
     resolution toward IPv4 for the duration of a request.
@@ -41,368 +36,294 @@ def _force_ipv4():
         socket.getaddrinfo = orig
 
 
-def _new_session(ua=UA, origin="https://mkissa.to"):
-    """Build a requests.Session with retries and IPv4-biased DNS."""
+_BASE = "https://anidb.app"
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+TIMEOUT = 15
+
+# Cloudflare rate-limits the site aggressively (we hit 403 challenges when
+# bursting). Keep a small global gap between requests and re-seed the session
+# cookie once when a request is challenged.
+_MIN_GAP = 1.2
+_LAST_REQUEST = 0.0
+
+
+def _pace():
+    global _LAST_REQUEST
+    elapsed = _time.time() - _LAST_REQUEST
+    if elapsed < _MIN_GAP:
+        _time.sleep(_MIN_GAP - elapsed)
+
+
+def _new_session(ua=None):
+    """Build a requests.Session with retries, IPv4-biased DNS and a seeded
+    anidb session cookie (the JSON API 403s without one)."""
     s = requests.Session()
-    s.headers.update({"User-Agent": ua, "Origin": origin})
+    s.headers.update({
+        "User-Agent": ua or _BROWSER_UA,
+        "Accept": "application/json, text/html, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+    })
     retry = Retry(
         total=3,
         backoff_factor=1.0,
         status_forcelist=[500, 502, 503, 504],
-        allowed_methods=frozenset(["GET", "POST"]),
+        allowed_methods=frozenset(["GET"]),
         raise_on_status=False,
     )
     adapter = HTTPAdapter(max_retries=retry, pool_connections=4, pool_maxsize=4)
     s.mount("https://", adapter)
     s.mount("http://", adapter)
+    _ensure_seeded(s)
     return s
 
-TIMEOUT = 15
-API = "https://api.allanime.day/api"
 
-# ---------------------------------------------------------------------------
-# AllAnime "aaReq" crypto gate.
-#
-# AllAnime now protects the episode-source GraphQL query behind an AES-GCM
-# signed token (aaReq) that must be sent inside the request's `extensions`
-# object, otherwise the API returns `AA_CRYPTO_MISSING`. The token's epoch and
-# key rotate every few days and live in the frontend's `window.__aaCrypto` plus
-# the app JS chunk, so we fetch them at runtime and fall back to the last known
-# good hardcoded values when that fails. The tobeparsed response is encrypted
-# with the same key (or a static legacy key), so decoding tries both.
-# ---------------------------------------------------------------------------
-
-_MKISSA_URL = "https://mkissa.to/"
-_CDN_IMMUTABLE = "https://cdn.mkissa.net/all/mk/_app/immutable/"
-_BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-)
-# Last known good values, only used when the runtime fetch fails.
-# Updated 2026-07-24 (epoch 6885); the runtime fetch (_aa_fetch) overrides
-# these with live values from the site so the token stays valid between
-# code updates.
-_FALLBACK_EPOCH = 6885
-_FALLBACK_MASK = "70bb5e6260e19a806b3609dc0b6eb718899b09edbd0c23703a5de00e544de128"
-_FALLBACK_PART_B = "j6t9AsXnwTdE9yEr5MuzNTbWvG9YyaQkPd+FnD47XvA="
-_FALLBACK_QUERY_HASH = "1d724f8b7e14b624bf96bd43b88dbb68253e503c40d6d0c6b5a73c9a6d149f2b"
-# Static legacy key AllAnime also signs tobeparsed with, depending on rotation.
-_RESP_STATIC_KEY = hashlib.sha256(b"Xot36i3lK3:v1").digest()
-_BUILD_ID = "64"
-
-_crypto_cache = None  # (expires_ms, epoch, key, mask, query_hash)
-
-
-def _aa_key(mask_hex: str, part_b: str) -> bytes:
-    return bytes(a ^ b for a, b in zip(bytes.fromhex(mask_hex), base64.b64decode(part_b)))
-
-
-def _aa_source_query_hash(chunk_js: str) -> Optional[str]:
-    template = next(
-        (t for t in re.findall(r"`([^`]*)`", chunk_js)
-         if "sourceUrls" in t and "episode(" in t),
-        None,
-    )
-    if template is None:
-        return None
-
-    def resolve(tmpl: str, depth: int = 0) -> str:
-        if depth > 6:
-            return tmpl
-        for name in re.findall(r"\$\{([^}]+)\}", tmpl):
-            if name.endswith("()"):
-                fn = re.search(
-                    r"\b" + re.escape(name[:-2]) +
-                    r"\s*=\s*\w+\s*=>\s*\w+\s*\?\s*`[^`]*`\s*:\s*`([^`]*)`",
-                    chunk_js,
-                )
-                repl = fn.group(1) if fn else ""
-            else:
-                var = re.search(r"\b" + re.escape(name) + r"\s*=\s*`([^`]*)`", chunk_js)
-                repl = resolve(var.group(1), depth + 1) if var else ""
-            tmpl = tmpl.replace("${" + name + "}", repl)
-        return tmpl
-
-    query = resolve(template)
-    if "${" in query:
-        return None
-    return hashlib.sha256(query.encode()).hexdigest()
-
-
-def _aa_fetch():
-    """Fetch (expires_ms, epoch, key, mask, query_hash) from the live site."""
+def _ensure_seeded(session):
+    """Fetch the homepage once so the session carries anidb_session / XSRF
+    cookies. The /api/frontend/* endpoints answer 403 (Cloudflare challenge)
+    without them. Seeding is skipped for sessions that already have cookies."""
+    ua = session.headers.get("User-Agent", "")
+    if not any(tok in ua for tok in ("Chrome/", "Firefox/", "Safari/")):
+        session.headers["User-Agent"] = _BROWSER_UA
+    if session.cookies.get("anidb_session"):
+        return
     try:
-        s = _new_session(ua=_BROWSER_UA, origin="https://mkissa.to")
         with _force_ipv4():
-            html = s.get(_MKISSA_URL, timeout=10).text
-        aa = json.loads(re.search(r"window\.__aaCrypto\s*=\s*(\{.*?\})", html).group(1))
-        part_b, epoch = aa["partB"], int(aa["epoch"])
-        expires = max(aa.get("switchAt", 0) + aa.get("graceMs", 0),
-                      _time.time() * 1000 + 3600_000)
-        mask = None
-        qh = _FALLBACK_QUERY_HASH
+            session.get(_BASE + "/", timeout=TIMEOUT)
+    except requests.RequestException:
+        pass
 
-        app = re.search(r"_app/immutable/(entry/app\.[^\"']+\.js)", html)
-        if app:
+
+def _get(session, path, referer=None, accept_json=False):
+    """GET a page/endpoint with rate limiting, cookie re-seed and one retry on
+    Cloudflare challenges (403/429)."""
+    headers = {}
+    if referer:
+        headers["Referer"] = referer
+    if accept_json:
+        headers["X-Requested-With"] = "XMLHttpRequest"
+    for attempt in range(2):
+        _pace()
+        try:
             with _force_ipv4():
-                app_js = s.get(_CDN_IMMUTABLE + app.group(1), timeout=10).text
-            for chunk in re.findall(
-                r"chunks/[A-Za-z0-9_\-]+\.js", app_js
-            ):
-                with _force_ipv4():
-                    js = s.get(_CDN_IMMUTABLE + chunk, timeout=10).text
-                if "__aaCrypto" not in js:
-                    continue
-                masks = re.findall(r"[0-9a-f]{64}", js)
-                if len(masks) == 1:
-                    mask = masks[0]
-                    # Compute the query hash from the resolved inline query
-                    # string (which handles whatever template shape the JS
-                    # chunk currently uses), rather than from regex-extracted
-                    # template placeholders that may break when the chunk is
-                    # updated.  Fall back to the hardcoded hash if resolution
-                    # fails (the server will reject the request with
-                    # AA_CRYPTO_MISSING but that is recoverable).
-                    try:
-                        import hashlib
-                        qstr = _aa_source_query_string()
-                        qh = hashlib.sha256(qstr.encode()).hexdigest()
-                    except Exception:
-                        qh = _FALLBACK_QUERY_HASH
-                break
-
-        # If the mask could not be scraped, fall back to the last known good
-        # mask but keep the freshly fetched epoch/partB so the token is at
-        # least current (server returns STALE, not MISSING, and the next code
-        # update can ship the new mask).
-        if mask is None:
-            mask = _FALLBACK_MASK
-        return expires, epoch, _aa_key(mask, part_b), mask, qh
-    except Exception:
-        return None
-
-
-def _aa_current() -> Tuple[int, bytes, str]:
-    global _crypto_cache
-    if _crypto_cache is None or _crypto_cache[0] <= _time.time() * 1000:
-        fetched = _aa_fetch()
-        if fetched is not None:
-            _crypto_cache = fetched
-    if _crypto_cache is not None:
-        return _crypto_cache[1], _crypto_cache[2], _crypto_cache[4]
-    return _FALLBACK_EPOCH, _aa_key(_FALLBACK_MASK, _FALLBACK_PART_B), _FALLBACK_QUERY_HASH
-
-
-def _aa_build_token() -> Tuple[str, str, bytes]:
-    epoch, key, query_hash = _aa_current()
-    ts = int(_time.time() * 1000) // 300000 * 300000
-    payload = {"v": 1, "ts": ts, "epoch": epoch, "buildId": _BUILD_ID, "qh": query_hash}
-    iv = hashlib.sha256(f"{epoch}:{_BUILD_ID}:{query_hash}:{ts}".encode()).digest()[:12]
-    from Crypto.Cipher import AES
-    cipher = AES.new(key, AES.MODE_GCM, nonce=iv)
-    ciphertext, tag = cipher.encrypt_and_digest(
-        json.dumps(payload, separators=(",", ":")).encode()
-    )
-    token = base64.b64encode(b"\x01" + iv + ciphertext + tag).decode()
-    return query_hash, token, key
-
-
-def _decrypt_tobeparsed(tp: str, key: bytes):
-    try:
-        raw = base64.b64decode(tp)
-        iv, ciphertext, tag = raw[1:13], raw[13:-16], raw[-16:]
-        from Crypto.Cipher import AES
-        for candidate in (key, _RESP_STATIC_KEY):
-            try:
-                cipher = AES.new(candidate, AES.MODE_GCM, nonce=iv)
-                plain = cipher.decrypt_and_verify(ciphertext, tag)
-                return json.loads(plain.decode("utf-8"))
-            except ValueError:
-                continue
-        return None
-    except Exception:
-        return None
-
-_SEARCH_GQL = """query ($search: SearchInput) {
-  shows(search: $search, limit: 10, page: 1, translationType: sub, countryOrigin: ALL) {
-    edges { _id name availableEpisodes __typename }
-  }
-}"""
-
-_EP_GQL = "query ($showId: String!) { show(_id: $showId) { _id availableEpisodesDetail } }"
-
-_SRC_GQL = "query ($showId: String!, $translationType: VaildTranslationTypeEnumType!, $episodeString: String!) { episode(showId: $showId translationType: $translationType episodeString: $episodeString) { episodeString sourceUrls } }"
-
-_LAST_REQUEST = 0.0
-
-def _gql(session, query, variables):
-    global _LAST_REQUEST
-    elapsed = _time.time() - _LAST_REQUEST
-    if elapsed < 3.5:
-        _time.sleep(3.5 - elapsed)
-    body = json.dumps({"variables": json.dumps(variables), "query": query}, ensure_ascii=False, separators=(",", ":"))
-    try:
-        with _force_ipv4():
-            resp = session.post(API, data=body, timeout=TIMEOUT, headers={"Content-Type": "application/json"})
-    except (requests.ConnectionError, requests.Timeout) as e:
-        raise ScraperNetworkError("allanime", f"Could not reach allanime API (check your connection / DNS): {e}")
-    _LAST_REQUEST = _time.time()
-    if resp.status_code != 200:
-        raise ScraperNetworkError("allanime", f"GraphQL returned {resp.status_code}")
-    return resp.json()
-
-def _gql_src(session, variables, query_hash=None, aa_req=None):
-    global _LAST_REQUEST
-    elapsed = _time.time() - _LAST_REQUEST
-    if elapsed < 3.5:
-        _time.sleep(3.5 - elapsed)
-    if query_hash is None:
-        query_hash = _FALLBACK_QUERY_HASH
-    extensions = {"persistedQuery": {"version": 1, "sha256Hash": query_hash}}
-    if aa_req is not None:
-        extensions["aaReq"] = aa_req
-    body = json.dumps(
-        {"extensions": extensions, "variables": json.dumps(variables)},
-        ensure_ascii=False, separators=(",", ":"),
-    )
-    try:
-        with _force_ipv4():
-            resp = session.post(API, data=body, timeout=TIMEOUT, headers={"Content-Type": "application/json"})
-    except (requests.ConnectionError, requests.Timeout) as e:
-        raise ScraperNetworkError("allanime", f"Could not reach allanime API (check your connection / DNS): {e}")
-    _LAST_REQUEST = _time.time()
-    if resp.status_code != 200:
-        raise ScraperNetworkError("allanime", f"Source GQL returned {resp.status_code}")
-    return resp.json()
-
-
-# AllAnime rotates its persisted-query hash frequently, which makes the
-# sha256(persistedQuery) approach break with "PersistedQueryNotFound". The
-# source-query string itself lives in the site's JS chunk, so we resolve it
-# at runtime (expanding the ${...} placeholders) and send it inline. This is
-# far more stable than hardcoding / scraping a rotating hash.
-_SOURCE_QUERY_CACHE = None  # (expires_ms, query_string)
-
-
-def _aa_source_query_string():
-    global _SOURCE_QUERY_CACHE
-    if _SOURCE_QUERY_CACHE is not None and _SOURCE_QUERY_CACHE[0] > _time.time() * 1000:
-        return _SOURCE_QUERY_CACHE[1]
-    s = _new_session(ua=_BROWSER_UA, origin="https://mkissa.to")
-    try:
-        with _force_ipv4():
-            html = s.get(_MKISSA_URL, timeout=10).text
-        app = re.search(r"_app/immutable/(entry/app\.[^\"']+\.js)", html)
-        if not app:
-            raise ValueError("no app entry")
-        with _force_ipv4():
-            app_js = s.get(_CDN_IMMUTABLE + app.group(1), timeout=10).text
-        chunk_urls = re.findall(r"chunks/[A-Za-z0-9_\-]+\.js", app_js)
-        js = ""
-        for cu in chunk_urls:
-            with _force_ipv4():
-                c = s.get(_CDN_IMMUTABLE + cu, timeout=10).text
-            if "sourceUrls" in c:
-                js = c
-                break
-        if not js:
-            raise ValueError("no source chunk")
-
-        def _def(name):
-            fn = re.search(
-                r"\b" + re.escape(name) + r"\s*=\s*\w+\s*=>\s*\w+\s*\?\s*`([^`]*)`\s*:\s*`([^`]*)`",
-                js,
+                resp = session.get(_BASE + path, headers=headers, timeout=TIMEOUT)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            raise ScraperNetworkError(
+                "anidb", f"Could not reach anidb.app (check your connection / DNS): {e}"
             )
-            if fn:
-                return fn.group(1)
-            var = re.search(r"\b" + re.escape(name) + r"\s*=\s*`([^`]*)`", js)
-            return var.group(1) if var else None
-
-        def _resolve(t, depth=0, seen=None):
-            if seen is None:
-                seen = set()
-            if depth > 12:
-                return t
-            for name in re.findall(r"\$\{([^}]+)\}", t):
-                name = name.strip()
-                if name in seen:
-                    continue
-                seen.add(name)
-                repl = _def(name)
-                if repl is None:
-                    repl = ""
-                t = t.replace("${" + name + "}", repl)
-            if "${" in t:
-                t = _resolve(t, depth + 1, seen)
-            return t
-
-        m = re.search(r"`([^`]*episode\([^`]*sourceUrls[^`]*)`", js)
-        if not m:
-            raise ValueError("no query template")
-        q = _resolve(m.group(1)).strip()
-        if "${" in q:
-            raise ValueError("unresolved placeholders")
-        _SOURCE_QUERY_CACHE = (_time.time() * 1000 + 3600_000, q)
-        return q
-    except Exception:
-        if _SOURCE_QUERY_CACHE is not None:
-            return _SOURCE_QUERY_CACHE[1]
-        raise ScraperNetworkError(
-            "allanime", "Could not build source query (site layout may have changed)"
-        )
+        if resp.status_code == 200:
+            return resp
+        if resp.status_code in (403, 429) and attempt == 0:
+            # Cloudflare challenged us: drop the cookies and re-seed.
+            _time.sleep(2.0)
+            try:
+                session.cookies.clear()
+            except Exception:
+                pass
+            _ensure_seeded(session)
+            continue
+        raise ScraperNetworkError("anidb", f"GET {path} returned {resp.status_code}")
+    raise ScraperNetworkError("anidb", f"GET {path} was challenged repeatedly")
 
 
-def _gql_src_inline(session, variables, aa_req, query_hash=None):
-    global _LAST_REQUEST
-    elapsed = _time.time() - _LAST_REQUEST
-    if elapsed < 3.5:
-        _time.sleep(3.5 - elapsed)
-    query = _aa_source_query_string()
-    if query_hash is None:
-        query_hash = hashlib.sha256(query.encode()).hexdigest()
-    extensions = {"persistedQuery": {"version": 1, "sha256Hash": query_hash}, "aaReq": aa_req}
-    body = json.dumps(
-        {"query": query, "variables": variables, "extensions": extensions},
-        ensure_ascii=False, separators=(",", ":"),
-    )
+def _api_get(session, path, referer=None):
+    """JSON call to anidb's Laravel frontend API."""
+    resp = _get(session, path, referer=referer, accept_json=True)
     try:
-        with _force_ipv4():
-            resp = session.post(API, data=body, timeout=TIMEOUT, headers={"Content-Type": "application/json"})
-    except (requests.ConnectionError, requests.Timeout) as e:
-        raise ScraperNetworkError("allanime", f"Could not reach allanime API (check your connection / DNS): {e}")
-    _LAST_REQUEST = _time.time()
-    if resp.status_code != 200:
-        raise ScraperNetworkError("allanime", f"Source GQL returned {resp.status_code}")
-    return resp.json()
+        return resp.json()
+    except ValueError:
+        raise ScraperParseError("anidb", f"Non-JSON response from {path}")
 
-def _allanime_search(session, query):
-    data = _gql(session, _SEARCH_GQL, {"search": {"allowAdult": False, "allowUnknown": False, "query": query}})
-    return data.get("data", {}).get("shows", {}).get("edges", [])
 
-def _allanime_episodes(session, show_id):
-    data = _gql(session, _EP_GQL, {"showId": show_id})
-    return data.get("data", {}).get("show", {}).get("availableEpisodesDetail", {})
+def _anidb_search(session, query):
+    """Search the catalog (same results as /browse?q=...) and return a list of
+    dicts: {slug, title, image, type}."""
+    import urllib.parse
 
-def _allanime_sources(session, show_id, ep_str, tt="sub"):
-    query_hash, token, key = _aa_build_token()
-    variables = {"showId": show_id, "translationType": tt, "episodeString": ep_str}
-    data = _gql_src_inline(session, variables, token, query_hash=query_hash)
-    if isinstance(data, dict):
-        tp = data.get("data", {}).get("tobeparsed", "")
-        if not tp and data.get("errors"):
-            err = data["errors"][0].get("message", "unknown error") if data["errors"] else "unknown error"
-            raise ScraperNetworkError("allanime", f"source query failed: {err}")
+    url = f"/browse?q={urllib.parse.quote(query)}"
+    resp = _get(session, url, referer=_BASE + "/")
+    html = resp.text
+    results = []
+    seen = set()
+    for m in re.finditer(r'<a href="https://anidb\.app/anime/([a-z0-9-]+)" class="anime-card[^"]*" title="([^"]*)"', html):
+        slug, title = m.group(1), m.group(2)
+        if slug in seen:
+            continue
+        seen.add(slug)
+        card = html[m.start():m.start() + 3000]
+        img = re.search(r'<img src="([^"]+)"', card)
+        badge = re.search(r'class="badge[^"]*"[^>]*>\s*([A-Za-z][A-Za-z ]*)\s*</span>', card)
+        results.append({
+            "slug": slug,
+            "title": title or slug.replace("-", " "),
+            "image": img.group(1) if img else "",
+            "type": badge.group(1) if badge else "TV",
+        })
+    return results
+
+
+def _anidb_num_id(session, slug):
+    """Numerical anime id for the API, from the detail page's watchPage() call
+    (falls back to the numeric suffix every anidb slug carries)."""
+    resp = _get(session, f"/anime/{slug}", referer=_BASE + "/")
+    m = re.search(r"watchPage\((\d+)", resp.text)
+    if m:
+        return m.group(1)
+    m = re.search(r"-(\d+)$", slug)
+    if m:
+        return m.group(1)
+    raise ScraperParseError("anidb", f"Could not find numerical id for {slug}")
+
+
+def _anidb_episode_list(session, slug):
+    """Raw episode list: [{id, number, number2, filler}] for an anime slug."""
+    if session is None:
+        session = _new_session()
+    num_id = _anidb_num_id(session, slug)
+    data = _api_get(session, f"/api/frontend/anime/{num_id}/episodes", referer=_BASE + f"/anime/{slug}")
+    episodes = data.get("episodes") or []
+    return episodes
+
+
+def _anidb_languages(session, ep_id, referer):
+    """Audio tracks available for one episode: [{code, name, embed_url}]."""
+    data = _api_get(session, f"/api/frontend/episode/{ep_id}/languages", referer=referer)
+    return data.get("languages") or []
+
+
+def _ep_number(ep):
+    """The number anidb shows in its own picker (number2 = e.g. 1.5 recaps)."""
+    n2 = ep.get("number2")
+    if n2 is not None:
+        return n2
+    return ep.get("number")
+
+
+def _pick_languages(langs):
+    """Map the audio-track list to (sub, dub) entries.
+
+    anidb.app mirrors animepahe's layout: 'jpn' is the Japanese track (subtitles
+    burned in), 'eng' the English dub. Other codes (kor, chi, ...) count as
+    subtitled unless an English dub exists."""
+    by_code = {}
+    for l in langs:
+        code = (l.get("code") or "").lower()
+        by_code.setdefault(code, l)
+    sub = by_code.get("jpn") or by_code.get("ja")
+    dub = by_code.get("eng") or by_code.get("en")
+    if sub is None:
+        sub = next((l for l in langs if (l.get("code") or "").lower() not in ("eng", "en")), None)
+    return sub, dub
+
+
+def _find_episode_id(episodes, ep_num):
+    """Match an episode number (int/float, e.g. 8 or 8.5) to its id."""
+    if not episodes:
+        return None
+    for ep in episodes:
+        if _ep_number(ep) == ep_num:
+            return ep.get("id")
+    for ep in episodes:
+        if ep.get("number") == ep_num:
+            return ep.get("id")
+    # Movies / single-episode titles: fall back to the only entry.
+    if len(episodes) == 1:
+        return episodes[0].get("id")
+    return None
+
+
+def _anidb_embed_stream(session, embed_url):
+    """Extract the master m3u8 from an anidb /embed/ page (jwplayer setup)."""
+    from urllib.parse import urlparse
+    path = urlparse(embed_url).path or "/"
+    resp = _get(session, path, referer=_BASE + "/")
+    m = re.search(r"file:\s*['\"](https?://[^'\"]+\.m3u8[^'\"]*)['\"]", resp.text)
+    return m.group(1) if m else None
+
+
+def _anidb_episodes(session, slug):
+    """Episodes grouped the way the anime picker expects:
+    {"1|sub": [1, 2, ...], "1|dub": [...]} — translation keys are built from
+    the audio tracks the show actually offers."""
+    if session is None:
+        session = _new_session()
     else:
-        tp = ""
-    if not tp:
-        raise ScraperNetworkError("allanime", "No tobeparsed data in response")
-    parsed = _decrypt_tobeparsed(tp, key)
-    if not parsed:
-        raise ScraperNoStreamError("allanime", "Failed to decrypt stream sources (source format may have changed)")
-    episode = parsed.get("episode")
-    if not isinstance(episode, dict):
-        raise ScraperNoStreamError("allanime", "No stream data for this episode (source may be unavailable)")
-    return episode.get("sourceUrls", [])
+        _ensure_seeded(session)
+    episodes = _anidb_episode_list(session, slug)
+    if not episodes:
+        return {}
+    sub_lang, dub_lang = _pick_languages(_anidb_languages(session, episodes[0]["id"], _BASE + f"/anime/{slug}"))
+    detail = {}
+    keys = []
+    if sub_lang is not None:
+        keys.append("sub")
+    if dub_lang is not None:
+        keys.append("dub")
+    if not keys:
+        keys = ["sub"]
+    for ep in episodes:
+        n = _ep_number(ep)
+        for k in keys:
+            detail.setdefault(f"1|{k}", []).append(n)
+    return detail
+
+
+def _find_show(session, name):
+    """Best-effort match of a show name to an anidb slug."""
+    if session is None:
+        session = _new_session()
+    else:
+        _ensure_seeded(session)
+    name = _normalize_quotes(name.strip())
+    if not name:
+        return None
+    queries = [name]
+    simplified = _simplify_query(name)
+    if simplified != name:
+        queries.append(simplified)
+
+    results = None
+    last_error = None
+    for q in queries:
+        try:
+            results = _anidb_search(session, q)
+        except ScraperNetworkError as e:
+            last_error = e
+            continue
+        if results:
+            break
+    if not results:
+        if last_error is not None:
+            raise last_error
+        return None
+
+    q = _normalize_name(name.lower())
+    q_compact = q.replace(" ", "")
+    q_words = frozenset(w for w in re.split(r"\W+", q) if len(w) > 1)
+
+    scored = []
+    scored_single = []
+    for r in results:
+        rn = _normalize_name(r.get("title", "").lower().strip())
+        r_compact = rn.replace(" ", "")
+        if q == rn:
+            return r["slug"]
+        shared = q_words & set(re.split(r"\W+", rn)) if q_words else frozenset()
+        word_score = len(shared)
+        if len(q_words) >= 2 and word_score >= max(len(q_words) // 2, 2):
+            scored.append((word_score, r["slug"]))
+        elif len(q_words) < 2 and (q_compact in r_compact or r_compact in q_compact):
+            scored_single.append(r["slug"])
+
+    if scored:
+        scored.sort(key=lambda x: (-x[0], len(x[1])))
+        return scored[0][1]
+    if scored_single:
+        return scored_single[0]
+    return None
+
 
 def _normalize_quotes(text: str) -> str:
     """Replace fancy/curly quotes with straight ASCII equivalents."""
@@ -410,8 +331,7 @@ def _normalize_quotes(text: str) -> str:
 
 
 def _simplify_query(text: str) -> str:
-    """Strip common punctuation that allanime's search may choke on."""
-    import re
+    """Strip common punctuation that anidb's search may choke on."""
     return re.sub(r"[!?.,;:()\[\]{}@#$%^&*+=~`<>|/\\]", "", text).strip()
 
 
@@ -419,171 +339,19 @@ def _normalize_name(s):
     """Normalize Unicode characters commonly used in anime titles to ASCII."""
     return s.replace("\u00d7", "x")  # multiplication sign → x
 
-def _find_show(session, name):
-    name = _normalize_quotes(name)
-
-    # Try the original query, then a simplified version without punctuation.
-    queries = [name]
-    simplified = _simplify_query(name)
-    if simplified != name:
-        queries.append(simplified)
-
-    results = None
-    for q in queries:
-        results = _allanime_search(session, q)
-        if results:
-            break
-    if not results:
-        return None
-
-    q = _normalize_name(name.lower().strip())
-    # Exact match first
-    for r in results:
-        rn = r.get("name", "").lower().strip()
-        if q == rn:
-            return r["_id"]
-
-    # Collect episode totals once
-    ep_info = {}  # _id -> total
-    for r in results:
-        ep_data = r.get("availableEpisodes", {})
-        if isinstance(ep_data, dict):
-            total = sum(int(v) for v in ep_data.values() if isinstance(v, (int, str)) and str(v).isdigit())
-        else:
-            total = 0
-        ep_info[r["_id"]] = total
-
-    # Shortcut: if one result has dramatically more episodes than all others
-    # (5x the next best) and at least 50 total episodes, it's likely the main
-    # series under an abbreviated name (e.g. "1P" = One Piece, 1171 eps).
-    ranked = sorted(ep_info.items(), key=lambda x: -x[1])
-    if len(ranked) >= 2 and ranked[0][1] >= 50 and ranked[0][1] > ranked[1][1] * 5:
-        return ranked[0][0]
-
-    # Split query into significant words (len > 1)
-    q_words = frozenset(w for w in re.split(r"\W+", q) if len(w) > 1)
-
-    # Score each result by word overlap, episode count, name closeness
-    scored = []
-    scored_single = []
-    for r in results:
-        rn_raw = r.get("name", "").lower().strip()
-        rn = _normalize_name(rn_raw)
-        r_words = set(re.split(r"\W+", rn))
-        shared = q_words & r_words if q_words else frozenset()
-        word_score = len(shared)
-        ep_total = ep_info.get(r["_id"], 0)
-        cond_multi = len(q_words) >= 2 and word_score >= max(len(q_words) // 2, 2)
-        if cond_multi:
-            scored.append((word_score * 20 + min(ep_total, 9999), r["_id"]))
-        elif len(q_words) < 2 and (
-            q.replace(" ", "") in rn.replace(" ", "") or rn.replace(" ", "") in q.replace(" ", "")
-        ):
-            scored_single.append((ep_total, r["_id"]))
-
-    if scored or scored_single:
-        if scored:
-            scored.sort(key=lambda x: -x[0])
-            return scored[0][1]
-        # Single-word path: return highest-episode-count match
-        scored_single.sort(key=lambda x: -x[0])
-        return scored_single[0][1]
-
-def _extract_mp4upload(session, embed_url):
-    resp = session.get(embed_url, timeout=TIMEOUT)
-    if resp.status_code != 200:
-        return None
-    m = re.search(r'src:\s*"([^"]+)"', resp.text)
-    return m.group(1) if m else None
-
-
-# AllAnime encodes some source URLs as "--<hex>" provider IDs. Each hex pair
-# maps through a custom table to an ASCII char; the decoded string is a
-# "/apivtwo/clock?id=..." path on allanime's CDN whose /clock.json endpoint
-# returns the real stream URL. (Mirrors ani-cli / anilix's provider_init.)
-_LUF_HEX = {
-    "79": "A", "7a": "B", "7b": "C", "7c": "D", "7d": "E", "7e": "F", "7f": "G",
-    "70": "H", "71": "I", "72": "J", "73": "K", "74": "L", "75": "M", "76": "N",
-    "77": "O", "68": "P", "69": "Q", "6a": "R", "6b": "S", "6c": "T", "6d": "U",
-    "6e": "V", "6f": "W", "60": "X", "61": "Y", "62": "Z",
-    "59": "a", "5a": "b", "5b": "c", "5c": "d", "5d": "e", "5e": "f", "5f": "g",
-    "50": "h", "51": "i", "52": "j", "53": "k", "54": "l", "55": "m", "56": "n",
-    "57": "o", "48": "p", "49": "q", "4a": "r", "4b": "s", "4c": "t", "4d": "u",
-    "4e": "v", "4f": "w", "40": "x", "41": "y", "42": "z",
-    "08": "0", "09": "1", "0a": "2", "0b": "3", "0c": "4", "0d": "5", "0e": "6",
-    "0f": "7", "00": "8", "01": "9",
-    "15": "-", "16": ".", "67": "_", "46": "~", "02": ":", "17": "/", "07": "?",
-    "1b": "#", "63": "[", "65": "]", "78": "@", "19": "!", "1c": "$", "1e": "&",
-    "10": "(", "11": ")", "12": "*", "13": "+", "14": ",", "03": ";", "05": "=",
-    "1d": "%",
-}
-
-
-def _decode_luf(hexid):
-    """Decode an AllAnime '--<hex>' provider id into its clock path."""
-    if len(hexid) % 2 != 0:
-        return None
-    out = []
-    for i in range(0, len(hexid), 2):
-        ch = _LUF_HEX.get(hexid[i:i + 2].lower())
-        if ch is None:
-            return None
-        out.append(ch)
-    path = "".join(out).replace("/clock", "/clock.json")
-    return "https://allanime.day" + path if path.startswith("/") else path
-
-
-def _clock_stream(session, clock_url):
-    """Fetch an AllAnime clock.json endpoint and return the stream URL."""
-    try:
-        resp = session.get(
-            clock_url, timeout=TIMEOUT,
-            headers={"User-Agent": _BROWSER_UA, "Referer": "https://allanime.day/"},
-        )
-    except requests.RequestException:
-        return None
-    if resp.status_code != 200:
-        return None
-    ct = resp.headers.get("Content-Type", "")
-    text = resp.text.strip()
-    if "application/json" in ct or text.startswith("{"):
-        try:
-            j = resp.json()
-        except ValueError:
-            return text if text.startswith("http") else None
-        # clock.json may return the URL directly or nested under "url"/"links".
-        if isinstance(j, str):
-            return j if j.startswith("http") else None
-        if isinstance(j, dict):
-            for k in ("url", "src", "link", "stream"):
-                v = j.get(k)
-                if isinstance(v, str) and v.startswith("http"):
-                    return v
-            links = j.get("links") or j.get("sources")
-            if isinstance(links, list) and links:
-                first = links[0]
-                if isinstance(first, dict):
-                    return first.get("url") or first.get("file") or first.get("link")
-                if isinstance(first, str):
-                    return first
-    # Some clocks return the bare URL as text.
-    if text.startswith("http"):
-        return text.split()[0]
-    return None
-
 
 class AnimeScraper(BaseScraper):
     name = "anime"
-    description = "Anime streams from allanime.day via mp4upload (no browser needed)"
+    description = "Anime streams from anidb.app (no browser needed)"
 
     def search(self, query):
         return []
 
     def resolve(self, episode_info):
         show_name = episode_info.get("show", "")
-        episode = episode_info.get("episode", 1)
+        episode = int(float(episode_info.get("episode", 1)))
         quality = episode_info.get("quality", "")
-        translation = episode_info.get("translation", "sub")
+        translation = episode_info.get("translation", "")
 
         if not show_name:
             raise ScraperParseError(self.name, "Missing show name in episode_info")
@@ -591,122 +359,42 @@ class AnimeScraper(BaseScraper):
         deadline = _time.time() + 30
         session = _new_session()
 
+        slug = episode_info.get("anidb_id")
+        if not slug:
+            if _time.time() >= deadline:
+                raise ScraperNoStreamError(self.name, "Timeout searching anidb")
+            slug = _find_show(session, show_name)
+        if not slug:
+            raise ScraperNoStreamError(self.name, f'No anidb match for "{show_name}"')
+
         if _time.time() >= deadline:
-            raise ScraperNoStreamError(self.name, "Timeout searching allanime")
-        show_id = episode_info.get("allanime_id") or _find_show(session, show_name)
-        if not show_id:
-            raise ScraperNoStreamError(self.name, f'No allanime match for "{show_name}"')
+            raise ScraperNoStreamError(self.name, "Timeout fetching episodes")
+        episodes = _anidb_episode_list(session, slug)
+        ep_id = _find_episode_id(episodes, episode)
+        if ep_id is None:
+            raise ScraperNoStreamError(self.name, f"No episode {episode} for {show_name}")
 
         if _time.time() >= deadline:
             raise ScraperNoStreamError(self.name, "Timeout fetching sources")
-        sources = _allanime_sources(session, show_id, str(episode), translation)
+        langs = _anidb_languages(session, ep_id, _BASE + f"/anime/{slug}")
+        sub_lang, dub_lang = _pick_languages(langs)
+        if translation == "dub":
+            chosen = dub_lang or sub_lang
+        elif translation == "sub":
+            chosen = sub_lang or dub_lang
+        else:
+            chosen = langs[0] if langs else None
+        if chosen is None or not chosen.get("embed_url"):
+            raise ScraperNoStreamError(self.name, f"No playable track for {show_name} E{episode}")
 
-        if not sources:
-            raise ScraperNoStreamError(self.name, f"No sources for episode {episode}")
+        stream = _anidb_embed_stream(session, chosen["embed_url"])
+        if not stream:
+            raise ScraperNoStreamError(self.name, f"Could not extract stream from embed page")
 
         label = "Dub" if translation == "dub" else "Sub"
-
-        # 1) mp4upload — direct .mp4, no extra hops.
-        for src in sources:
-            if _time.time() >= deadline:
-                break
-            url = src.get("sourceUrl", "")
-            if not url or "mp4upload" not in url:
-                continue
-            if url.startswith("//"):
-                url = "https:" + url
-            try:
-                direct = _extract_mp4upload(session, url)
-                if direct:
-                    return ScraperResult(
-                        title=f"{show_name} E{episode:02d} ({label})",
-                        m3u8_url=direct,
-                        referer="https://mp4upload.com/",
-                        user_agent=UA,
-                    )
-            except Exception:
-                pass
-
-        # 2) AllAnime's hex-encoded providers (Luf-Mp4, S-mp4, Yt-mp4, ...):
-        #    decode the "--<hex>" id to a clock.json path and fetch the real URL.
-        for src in sources:
-            if _time.time() >= deadline:
-                break
-            url = src.get("sourceUrl", "")
-            name = (src.get("sourceName") or "").lower()
-            if not url or not url.startswith("--"):
-                continue
-            try:
-                clock = _decode_luf(url[2:])
-                if not clock:
-                    continue
-                stream = _clock_stream(session, clock)
-                if stream:
-                    referer = "https://allanime.day/"
-                    if "mp4upload" in stream:
-                        referer = "https://mp4upload.com/"
-                    return ScraperResult(
-                        title=f"{show_name} E{episode:02d} ({label}) [{name}]",
-                        m3u8_url=stream,
-                        referer=referer,
-                        user_agent=UA,
-                    )
-            except Exception:
-                pass
-
-                # 3) yt-dlp fallback for embed pages (ok.ru, …).
-        for src in sources:
-            if _time.time() >= deadline:
-                break
-            url = src.get("sourceUrl", "")
-            if not url or not url.startswith("http"):
-                continue
-            low = url.split("?")[0].lower()
-            if low.endswith((".m3u8", ".mp4", ".m4v", ".mkv", ".mov", ".webm")) or ".m3u8" in url:
-                continue
-            try:
-                proc = subprocess.run(
-                    ["yt-dlp", "-g", "--no-warnings", url],
-                    capture_output=True, text=True, timeout=10,
-                )
-                out = proc.stdout.strip()
-                if out:
-                    first = out.split("\n")[0]
-                    stripped_src = url.removeprefix("https://www.").removeprefix("http://www.").removeprefix("https://").removeprefix("http://")
-                    stripped_dst = first.removeprefix("https://www.").removeprefix("http://www.").removeprefix("https://").removeprefix("http://")
-                    if stripped_src != stripped_dst:
-                        return ScraperResult(
-                            title=f"{show_name} E{episode:02d} ({label}) [ytdlp]",
-                            m3u8_url=first,
-                            referer="https://allanime.day/",
-                            user_agent=UA,
-                        )
-            except Exception:
-                pass
-
-        # 4) Any other directly-playable http(s) URL (already-resolved media:
-        #    .m3u8 / .mp4 / .m4v / .mkv). Embed pages are NOT playable, so we
-        #    only accept URLs that end in a known media extension (or carry an
-        #    HLS query). Bare provider pages (.com/e/...) are skipped so the
-        #    caller can fall back to webstream instead of handing mpv a webpage.
-        for src in sources:
-            if _time.time() >= deadline:
-                break
-            url = src.get("sourceUrl", "")
-            if not url or not url.startswith("http"):
-                continue
-            low = url.split("?")[0].lower()
-            if not (low.endswith((".m3u8", ".mp4", ".m4v", ".mkv", ".mov", ".webm")) or ".m3u8" in url):
-                continue
-            try:
-                return ScraperResult(
-                    title=f"{show_name} E{episode:02d} ({label})",
-                    m3u8_url=url,
-                    referer="https://allanime.day/",
-                    user_agent=UA,
-                )
-            except Exception:
-                pass
-
-        raise ScraperNoStreamError(self.name,
-            f"No playable stream found for {show_name} E{episode}")
+        return ScraperResult(
+            title=f"{show_name} E{episode:02d} ({label})",
+            m3u8_url=stream,
+            referer=_BASE + "/",
+            user_agent=UA,
+        )

@@ -155,15 +155,15 @@ def test_watch_combined_query_tv():
 
 
 def test_anime_flow():
-    # monkeypatch allanime helpers used by _run_anime_flow
-    c._find_show = lambda s, n: "aid123"
-    c._allanime_episodes = lambda s, aid: {"1|sub": ["1", "2", "3"]}
+    # monkeypatch anidb helpers used by _run_anime_flow
+    c._find_show = lambda s, n: "anidb123"
+    c._anidb_episodes = lambda s, aid: {"1|sub": ["1", "2", "3"]}
     _run("anime flow", ["anime", "Frieren", "-e", "1"], "1\n")
 
 
 def test_anime_flow_multi_season():
-    c._find_show = lambda s, n: "aid123"
-    c._allanime_episodes = lambda s, aid: {"1|sub": ["1", "2"], "2|dub": ["1", "2"]}
+    c._find_show = lambda s, n: "anidb123"
+    c._anidb_episodes = lambda s, aid: {"1|sub": ["1", "2"], "2|dub": ["1", "2"]}
     _run("anime multi-season", ["anime", "Frieren"], "1\n1\n")
 
 

@@ -122,7 +122,7 @@ cinnamon search "Breaking Bad" -d -e 1-5
 | Name | For |
 |---|---|
 | `webstream` | TV shows & movies from vixsrc.to and vidlink.pro (HLS) |
-| `anime` | Anime from allanime.day via mp4upload |
+| `anime` | Anime from anidb.app (HLS, sub & dub) |
 
 
 **Optional (install with `cinnamon install <name>`):**
