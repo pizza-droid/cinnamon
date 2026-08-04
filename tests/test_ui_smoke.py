@@ -371,90 +371,6 @@ def test_dulo_session_403():
         pass
 
 
-def test_nova_resolve_tv_with_subtitle():
-    import cinnamon.scrapers.nova as sn
-    _fake_requests(sn, {
-        "https://novahd.cc/api/config": '{"security":{"attestRequired":false}}',
-        "https://novahd.cc/api/sources": _json.dumps({
-            "sources": [{"url": "https://cdn.nova/x.m3u8", "type": "hls", "quality": "1080p"}],
-            "subtitles": [{"language": "en", "url": "/api/subs/tv/1396/en.vtt"}],
-        }),
-    })
-    res = sn.NovaScraper().resolve({"show": "BB", "tv_id": 1396, "season": 1, "episode": 1})
-    assert res.m3u8_url == "https://cdn.nova/x.m3u8", res.m3u8_url
-    assert res.subtitle_url == "https://novahd.cc/api/subs/tv/1396/en.vtt", res.subtitle_url
-
-
-def test_pressplayz_resolve_movie():
-    import cinnamon.scrapers.pressplayz as sp
-    _fake_requests(sp, {
-        "https://vidspark.to/api/vidora/v1/movie/": _json.dumps({
-            "result": True,
-            "sources": [{
-                "url": "https://cdn.ppz/master.m3u8",
-                "quality": "1080p",
-                "tracks": [{"file": "/subs/en.vtt", "label": "English"}],
-            }],
-        }),
-    })
-    res = sp.PressPlayzScraper().resolve({"show": "Spider-Man", "tv_id": 969681, "media_type": "movie"})
-    assert res.m3u8_url == "https://cdn.ppz/master.m3u8"
-    assert res.subtitle_url == "https://vidspark.to/subs/en.vtt", res.subtitle_url
-
-
-def test_pressplayz_not_encoded():
-    import cinnamon.scrapers.pressplayz as sp
-    from cinnamon.errors import ScraperNoStreamError
-    fake = _FakeSession()
-    fake.routes = {"https://vidspark.to/api/vidora/v1/movie/1": _json.dumps(
-        {"result": False, "message": "Movie not yet encoded"})}
-    fake._404 = True
-    orig = fake.get
-    def get(url, **kw):
-        if url in fake.routes and fake._404:
-            return _Resp(fake.routes[url], status=404)
-        return orig(url, **kw)
-    fake.get = get
-    sp.requests.Session = lambda: fake
-    try:
-        sp.PressPlayzScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
-        assert False, "expected ScraperNoStreamError"
-    except ScraperNoStreamError:
-        pass
-
-
-def test_cornclick_resolve_unpacks_proxy():
-    import cinnamon.scrapers.cornclick as sc
-    from urllib.parse import quote
-    payload = _json.dumps({
-        "url": "https://cdn.cc/master.m3u8",
-        "headers": {"Referer": "https://nextgencloudfabric.com/", "Origin": "https://nextgencloudfabric.com"},
-    })
-    proxy_url = f"https://cornclick.com/v1/proxy?data={quote(payload)}"
-    _fake_requests(sc, {
-        "https://cornclick.com/player/movie/": _json.dumps({
-            "sources": [{"provider": {"id": "vaplayer"}, "quality": "adaptive", "type": "hls", "url": proxy_url}],
-            "subtitles": [],
-        }),
-    })
-    res = sc.CornClickScraper().resolve({"show": "Inception", "tv_id": 27205, "media_type": "movie"})
-    assert res.m3u8_url == "https://cdn.cc/master.m3u8", res.m3u8_url
-    assert res.headers.get("Referer") == "https://nextgencloudfabric.com/"
-
-
-def test_cornclick_no_sources():
-    import cinnamon.scrapers.cornclick as sc
-    from cinnamon.errors import ScraperNoStreamError
-    _fake_requests(sc, {
-        "https://cornclick.com/player/movie/": _json.dumps({"sources": [], "subtitles": []}),
-    })
-    try:
-        sc.CornClickScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
-        assert False, "expected ScraperNoStreamError"
-    except ScraperNoStreamError:
-        pass
-
-
 def test_info_only():
     _run("info-only", ["search", "BB", "-s", "1", "-e", "1", "--info-only"], "1\n")
 
@@ -550,11 +466,6 @@ def main():
     test_dulo_no_sources()
     test_dulo_sse_error_event()
     test_dulo_session_403()
-    test_nova_resolve_tv_with_subtitle()
-    test_pressplayz_resolve_movie()
-    test_pressplayz_not_encoded()
-    test_cornclick_resolve_unpacks_proxy()
-    test_cornclick_no_sources()
     test_info_only()
     test_download_flag()
     test_eof_empty()
