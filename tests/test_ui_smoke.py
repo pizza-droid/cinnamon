@@ -170,6 +170,84 @@ def test_anime_flow_multi_season():
     _run("anime multi-season", ["anime", "Frieren"], "1\n1\n")
 
 
+def test_anime_flow_anikoto_fallback():
+    # anidb has no match -> the anime command falls back to anikoto
+    import cinnamon.scrapers.anime as sa
+    import cinnamon.scrapers.anikoto as sak
+    import cinnamon.anilist as al
+    sa._find_show = lambda s, n: None
+    sa._anidb_episodes = lambda s, aid: {}
+    c._find_show_anidb = lambda s, d: None
+    sak._find_show_anikoto_multi = lambda s, d: 12345
+    sak._find_show_anikoto = lambda s, n: 12345
+    sak._anikoto_episodes = lambda s, aid: {"1|sub": ["1", "2", "3"], "1|dub": ["1", "2"]}
+    al.search_anime = lambda q: [{
+        "id": 999,
+        "format": "TV",
+        "title": {"english": "Frieren", "romaji": "Frieren"},
+        "startDate": {"year": 2023},
+    }]
+    _run("anime flow anikoto fallback", ["anime", "Frieren", "-e", "1"], "1\n")
+
+
+def test_anikoto_resolve_chain():
+    import cinnamon.scrapers.anikoto as sak
+    calls = {"embeds": 0}
+
+    def _embed(s, lid):
+        calls["embeds"] += 1
+        return f"https://megaplay.buzz/stream/s-5/{lid}/sub"
+
+    sak._find_show_anikoto = lambda s, n: 1642
+    sak._anikoto_episode_list = lambda s, aid: [("30298", "1", True, True, "ids1")]
+    sak._anikoto_servers = lambda s, ids: [
+        {"type": "sub", "name": "HD-1", "link_id": "L1"},
+        {"type": "dub", "name": "HD-1", "link_id": "L2"},
+    ]
+    sak._anikoto_embed = _embed
+    sak._anikoto_sources = lambda s, emb: ("http://cdn/master.m3u8", "http://cdn/eng.vtt", "https://megaplay.buzz/")
+    sak._m3u8_ok = lambda s, u, r: True
+    res = sak.AnikotoScraper().resolve(
+        {"show": "One Piece", "episode": 1, "translation": "sub", "anikoto_id": 1642}
+    )
+    assert res.m3u8_url == "http://cdn/master.m3u8", res.m3u8_url
+    assert res.subtitle_url == "http://cdn/eng.vtt"
+    assert res.referer == "https://megaplay.buzz/"
+    assert calls["embeds"] == 1
+
+
+def test_anikoto_resolve_server_fallback():
+    # first server has an empty embed -> the next server is used
+    import cinnamon.scrapers.anikoto as sak
+    sak._find_show_anikoto = lambda s, n: 1642
+    sak._anikoto_episode_list = lambda s, aid: [("30298", "1", True, False, "ids1")]
+    sak._anikoto_servers = lambda s, ids: [
+        {"type": "sub", "name": "HD-1", "link_id": "L1"},
+        {"type": "sub", "name": "VidPlay-1", "link_id": "L2"},
+    ]
+    sak._anikoto_embed = lambda s, lid: "" if lid == "L1" else "https://megaplay.buzz/stream/s-5/99/sub"
+    sak._anikoto_sources = lambda s, emb: ("http://cdn2/master.m3u8", None, "https://megaplay.buzz/")
+    sak._m3u8_ok = lambda s, u, r: True
+    res = sak.AnikotoScraper().resolve(
+        {"show": "OP", "episode": 1, "translation": "sub", "anikoto_id": 1642}
+    )
+    assert res.m3u8_url == "http://cdn2/master.m3u8", res.m3u8_url
+
+
+def test_anikoto_resolve_all_servers_dead():
+    import cinnamon.scrapers.anikoto as sak
+    from cinnamon.errors import ScraperNoStreamError
+    sak._find_show_anikoto = lambda s, n: 1642
+    sak._anikoto_episode_list = lambda s, aid: [("30298", "1", True, False, "ids1")]
+    sak._anikoto_servers = lambda s, ids: [{"type": "sub", "name": "HD-1", "link_id": "L1"}]
+    sak._anikoto_embed = lambda s, lid: ""
+    try:
+        sak.AnikotoScraper().resolve({"show": "OP", "episode": 1, "anikoto_id": 1642})
+        assert False, "expected ScraperNoStreamError"
+    except ScraperNoStreamError:
+        pass
+
+
 def test_info_only():
     _run("info-only", ["search", "BB", "-s", "1", "-e", "1", "--info-only"], "1\n")
 
@@ -256,6 +334,10 @@ def main():
     test_watch_combined_query_tv()
     test_anime_flow()
     test_anime_flow_multi_season()
+    test_anime_flow_anikoto_fallback()
+    test_anikoto_resolve_chain()
+    test_anikoto_resolve_server_fallback()
+    test_anikoto_resolve_all_servers_dead()
     test_info_only()
     test_download_flag()
     test_eof_empty()

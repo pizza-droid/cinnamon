@@ -8,7 +8,8 @@ from pathlib import Path
 from .base import BaseScraper
 from .webstream import WebStreamScraper
 from .anime import AnimeScraper
-_BUILTIN_SCRAPERS = [WebStreamScraper, AnimeScraper]
+from .anikoto import AnikotoScraper
+_BUILTIN_SCRAPERS = [WebStreamScraper, AnimeScraper, AnikotoScraper]
 
 _OPTIONAL_SCRAPERS = {
     "vidsrc": {

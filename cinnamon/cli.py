@@ -582,8 +582,10 @@ def _handle_anime_selection(show: dict, season: int | None, ep_str: str | None,
                             player: str | None, quality: str | None,
                             info_only: bool, download: bool,
                             scraper: str | None):
-    """Route an anime result through the anime flow."""
+    """Route an anime result through the anime flow (anidb with anikoto
+    fallback)."""
     from .scrapers.anime import _find_show, _anidb_episodes
+    from .scrapers.anikoto import _find_show_anikoto, _find_show_anikoto_multi, _anikoto_episodes
     from .history import get_history as _get_history
     import requests as _req
 
@@ -596,13 +598,21 @@ def _handle_anime_selection(show: dict, season: int | None, ep_str: str | None,
     anidb_id = _find_show(session, show_name)
     if not anidb_id:
         anidb_id = _find_show_anidb(session, show)
-    if not anidb_id:
-        _print_error(f"No match for \"{show_name}\" on anidb.")
-        return
 
-    episodes_detail = _anidb_episodes(session, anidb_id)
+    anikoto_id = None
+    episodes_detail = None
+    if anidb_id:
+        episodes_detail = _anidb_episodes(session, anidb_id)
     if not episodes_detail:
-        _print_error("No episode data from anidb.")
+        anikoto_id = _find_show_anikoto_multi(session, show) or _find_show_anikoto(session, show_name)
+        if anikoto_id:
+            episodes_detail = _anikoto_episodes(session, anikoto_id)
+
+    if not anidb_id and not anikoto_id:
+        _print_error(f"No match for \"{show_name}\" on anidb or anikoto.")
+        return
+    if not episodes_detail:
+        _print_error("No episode data from the anime source.")
         return
 
     # Check history for resume
@@ -624,7 +634,7 @@ def _handle_anime_selection(show: dict, season: int | None, ep_str: str | None,
                     ep_str = str(resume_ep)
 
     anilist_id = show.get("id") if show.get("_source") == "anilist" else None
-    return _run_anime_flow(show_name, episodes_detail, season, ep_str, player, quality, info_only, download, anidb_id=anidb_id, anilist_id=anilist_id)
+    return _run_anime_flow(show_name, episodes_detail, season, ep_str, player, quality, info_only, download, anidb_id=anidb_id, anilist_id=anilist_id, anikoto_id=anikoto_id)
 
 
 def _handle_tv_selection(show: dict, tmdb, season: int | None, ep_start: int | None,
@@ -950,10 +960,15 @@ def _resolve_and_play(show, season_num, ep_num, ep_name, scraper, player, qualit
         return None
 
     # Fallback chain: try the chosen scraper, then other builtin scrapers.
-    # Only auto-fallback when no scraper was explicitly requested.
+    # Only auto-fallback when no scraper was explicitly requested. The anime
+    # pair (anidb <-> anikoto) always falls back to each other: anidb is
+    # rate-limited and anikoto's CDN hosts rotate, so a show the episode list
+    # came from may still need the other source at resolve time.
     builtins = [s["name"] for s in list_scrapers() if not s.get("optional")]
     if scraper:
         fallback_names = [scraper_name]
+        if scraper_name in ("anime", "anikoto"):
+            fallback_names.append("anikoto" if scraper_name == "anime" else "anime")
     else:
         fallback_names = [scraper_name] + [n for n in builtins if n != scraper_name]
 
@@ -982,6 +997,8 @@ def _resolve_and_play(show, season_num, ep_num, ep_name, scraper, player, qualit
                         info["download"] = True
                     if show.get("anidb_id"):
                         info["anidb_id"] = show["anidb_id"]
+                    if show.get("anikoto_id"):
+                        info["anikoto_id"] = show["anikoto_id"]
                     future = pool.submit(attempt.resolve, info)
                     result = future.result(timeout=RESOLVE_TIMEOUT)
             if result:
@@ -2095,18 +2112,27 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                 prefer_sub = prefer_dub = False
 
             from .scrapers.anime import _find_show, _anidb_episodes
+            from .scrapers.anikoto import _find_show_anikoto, _find_show_anikoto_multi, _anikoto_episodes
             import requests as _req
             session = _req.Session()
             session.headers.update({"User-Agent": "Mozilla/5.0"})
             anidb_id = _find_show(session, show_name)
             if not anidb_id:
                 anidb_id = _find_show_anidb(session, show)
+            anikoto_id = None
+            tt = "sub"
+            tt_keys = []
             if anidb_id:
                 show_dict["anidb_id"] = anidb_id
-            tt = "sub"
-            if anidb_id:
                 eps = _anidb_episodes(session, anidb_id)
                 tt_keys = [k for k in eps if eps[k]]
+            else:
+                anikoto_id = _find_show_anikoto_multi(session, show) or _find_show_anikoto(session, show_name)
+                if anikoto_id:
+                    show_dict["anikoto_id"] = anikoto_id
+                    eps = _anikoto_episodes(session, anikoto_id)
+                    tt_keys = [k for k in eps if eps[k]]
+            if tt_keys:
                 if prefer_sub and "sub" in tt_keys:
                     tt = "sub"
                 elif prefer_dub and "dub" in tt_keys:
@@ -2117,11 +2143,12 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                     ], default="sub")
                     if tt == _BACK or tt is None:
                         return
-                elif tt_keys:
+                else:
                     tt = tt_keys[0]
                     console.print(f"  [dim]Only {tt} available[/dim]")
 
-            proc = _resolve_and_play(show_dict, None, 1, show_name, "anime", player, quality, info_only, download, translation=tt)
+            movie_scraper = "anime" if anidb_id else "anikoto"
+            proc = _resolve_and_play(show_dict, None, 1, show_name, movie_scraper, player, quality, info_only, download, translation=tt)
             if proc is None and not info_only and not download:
                 tmdb_id = _anime_movie_tmdb_id(show_name, year=(show.get("startDate") or {}).get("year"))
                 if tmdb_id:
@@ -2157,6 +2184,7 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                         ep_str = str(resume_ep)
 
             from .scrapers.anime import _find_show, _anidb_episodes
+            from .scrapers.anikoto import _find_show_anikoto, _find_show_anikoto_multi, _anikoto_episodes
             import requests as _req
 
             session = _req.Session()
@@ -2165,20 +2193,28 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
             anidb_id = _find_show(session, show_name)
             if not anidb_id:
                 anidb_id = _find_show_anidb(session, show)
-            if not anidb_id:
-                _print_error(f"No match for \"{show_name}\" on anidb.")
-                return
 
-            episodes_detail = _anidb_episodes(session, anidb_id)
+            anikoto_id = None
+            episodes_detail = None
+            if anidb_id:
+                episodes_detail = _anidb_episodes(session, anidb_id)
             if not episodes_detail:
-                _print_error("No episode data from anidb.")
+                anikoto_id = _find_show_anikoto_multi(session, show) or _find_show_anikoto(session, show_name)
+                if anikoto_id:
+                    episodes_detail = _anikoto_episodes(session, anikoto_id)
+
+            if not anidb_id and not anikoto_id:
+                _print_error(f"No match for \"{show_name}\" on anidb or anikoto.")
+                return
+            if not episodes_detail:
+                _print_error("No episode data from the anime source.")
                 return
 
             if prefer_sub and prefer_dub:
                 _print_info("Both --sub and --dub given; ignoring and asking.")
                 prefer_sub = prefer_dub = False
             translation = "sub" if prefer_sub else ("dub" if prefer_dub else None)
-            outcome = _run_anime_flow(show_name, episodes_detail, season, ep_str, player, quality, info_only, download, translation=translation, anidb_id=anidb_id, anilist_id=show.get("id"))
+            outcome = _run_anime_flow(show_name, episodes_detail, season, ep_str, player, quality, info_only, download, translation=translation, anidb_id=anidb_id, anilist_id=show.get("id"), anikoto_id=anikoto_id)
             if outcome != _BACK:
                 return
             # ESC unwound out of the anime flow — re-show the AniList picker.
@@ -2293,9 +2329,10 @@ def _format_airing_date(timestamp):
 
 def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
                     player=None, quality=None, info_only=False, download=False,
-                    translation=None, anidb_id=None, anilist_id=None):
-    """Drive the episode picker from anidb's *available* episodes (not TMDB's
-    full list), so we never offer an episode the anime source doesn't have.
+                    translation=None, anidb_id=None, anilist_id=None, anikoto_id=None):
+    """Drive the episode picker from the anime source's *available* episodes
+    (not TMDB's full list), so we never offer an episode the source doesn't
+    have. anidb is the primary source; anikoto (anikoto_id) is the fallback.
 
     ESC steps back: episode -> translation -> season -> _BACK (to the caller,
     which re-shows the show picker)."""
@@ -2454,11 +2491,13 @@ def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
                         _print_error("Invalid episode number.")
                         return None
 
-            scraper = "anime"
+            scraper = "anime" if anidb_id else "anikoto"
 
             show_dict = {"name": show_name, "id": 0}
             if anidb_id:
                 show_dict["anidb_id"] = anidb_id
+            if anikoto_id:
+                show_dict["anikoto_id"] = anikoto_id
             ep_name = f"S{season:02d}E{ep_start:02d}"
             _play_with_menu(show_dict, season, ep_start, ep_end, ep_name, scraper, player, quality, info_only, download, translation=tt)
             return None
