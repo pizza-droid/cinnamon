@@ -1,40 +1,17 @@
 import importlib
 import inspect
 import os
-import shutil
 import sys
-from pathlib import Path
 
 from .base import BaseScraper
 from .webstream import WebStreamScraper
 from .anime import AnimeScraper
 from .anikoto import AnikotoScraper
 from .dulo import DuloScraper
-_BUILTIN_SCRAPERS = [WebStreamScraper, AnimeScraper, AnikotoScraper, DuloScraper]
-
-_OPTIONAL_SCRAPERS = {
-    "vidsrc": {
-        "description": "Streams from vidsrc domains via Playwright",
-        "deps": "playwright install chromium",
-    },
-    "torrentio": {
-        "description": "Torrent streams via Torrentio (1337x, TPB, RARBG)",
-        "deps": "npm install (for WebTorrent playback)",
-    },
-}
-
-
-def install_optional(name):
-    from ..config import SCRAPERS_DIR
-
-    if name not in _OPTIONAL_SCRAPERS:
-        raise ValueError(f"Unknown optional scraper: {name}")
-
-    SCRAPERS_DIR.mkdir(parents=True, exist_ok=True)
-    src = Path(__file__).parent / f"{name}.py"
-    dst = SCRAPERS_DIR / f"{name}.py"
-    shutil.copy2(str(src), str(dst))
-    return dst
+from .nova import NovaScraper
+from .pressplayz import PressPlayzScraper
+from .cornclick import CornClickScraper
+_BUILTIN_SCRAPERS = [WebStreamScraper, AnimeScraper, AnikotoScraper, DuloScraper, NovaScraper, PressPlayzScraper, CornClickScraper]
 
 
 def _discover_user_scrapers(scrapers_dir):
@@ -93,6 +70,6 @@ def get_scraper(name):
 
 def list_scrapers():
     return [
-        {"name": cls.name, "description": cls.description, "builtin": cls in _BUILTIN_SCRAPERS}
+        {"name": cls.name, "description": cls.description}
         for cls in _get_all_scraper_classes()
     ]

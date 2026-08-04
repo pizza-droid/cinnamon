@@ -1,10 +1,8 @@
-import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import re
 
 from .errors import PlayerNotFoundError, PlayerLaunchError
@@ -552,132 +550,6 @@ def _download_subtitle(url):
     return path
 
 
-def _streamer_path():
-    return os.path.join(os.path.dirname(__file__), "webtorrent_stream.mjs")
-
-
-def _play_magnet(url, title="", player="auto", season=None, episode=None):
-    mpv = _mpv_path()
-    vlc = _vlc_path()
-
-    if player == "mpv":
-        if not mpv:
-            raise PlayerNotFoundError("mpv")
-        player_fn = lambda u: play_mpv(u, title)
-        exe_dir = os.path.dirname(mpv)
-    elif player == "vlc":
-        if not vlc:
-            raise PlayerNotFoundError("vlc")
-        player_fn = lambda u: play_vlc(u, title)
-        exe_dir = os.path.dirname(vlc)
-    elif player == "auto":
-        if mpv:
-            player_fn = lambda u: play_mpv(u, title)
-            exe_dir = os.path.dirname(mpv)
-        elif vlc:
-            player_fn = lambda u: play_vlc(u, title)
-            exe_dir = os.path.dirname(vlc)
-        else:
-            raise PlayerNotFoundError("auto")
-    else:
-        raise ValueError(f"Unknown player: {player}")
-
-    env = os.environ.copy()
-    env["PATH"] = exe_dir + os.pathsep + env["PATH"]
-
-    node = shutil.which("node") or shutil.which("node.exe")
-    if not node:
-        raise PlayerNotFoundError("node")
-
-    port = 8888
-    args = [node, _streamer_path(), url, str(port)]
-    if season is not None:
-        args.append(str(season))
-    if episode is not None:
-        args.append(str(episode))
-
-    proc = subprocess.Popen(
-        args,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        bufsize=1, text=True, env=env,
-    )
-
-    stream_url = None
-    deadline = time.monotonic() + 60
-
-    try:
-        for line in proc.stdout:
-            if time.monotonic() > deadline:
-                proc.kill()
-                raise PlayerLaunchError("streamer", "Timed out waiting for stream URL")
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-
-            status = msg.get("status")
-            if status == "dht_bootstrapping":
-                print("  DHT bootstrapping...", file=sys.stderr)
-            elif status == "dht_ready":
-                print(f"  DHT ready ({msg.get('nodes', 0)} nodes)", file=sys.stderr)
-            elif status == "adding_torrent":
-                print("  Adding torrent...", file=sys.stderr)
-            elif status == "metadata":
-                print(f"  Torrent: {msg.get('name')}", file=sys.stderr)
-                print(f"  Files: {msg.get('numFiles')}", file=sys.stderr)
-                print(f"  Selected: {msg.get('selectedFile')}", file=sys.stderr)
-            elif status == "ready":
-                stream_url = msg.get("streamUrl")
-                port = msg.get("port")
-                file_name = msg.get("file")
-                had_peer = msg.get("hadPeer")
-                print(f"  Streaming: {file_name}", file=sys.stderr)
-                print(f"  URL: {stream_url}", file=sys.stderr)
-                if not had_peer:
-                    print("  Waiting for peers...", file=sys.stderr)
-                break
-            elif status == "progress":
-                downloaded = msg.get("downloaded", 0)
-                num_peers = msg.get("numPeers", 0)
-                print(f"  Progress: {msg.get('progress', 0)*100:.0f}%  ({downloaded//1048576} MB) peers: {num_peers}", file=sys.stderr)
-            elif msg.get("type") == "warn":
-                print(f"  Warn: {msg.get('msg')}", file=sys.stderr)
-            elif msg.get("type") == "error":
-                print(f"  Error: {msg.get('msg')}", file=sys.stderr)
-
-        if not stream_url:
-            proc.kill()
-            proc.wait()
-            raise PlayerLaunchError(
-                "streamer",
-                "No peers found for this torrent. The source may have no seeders right now.\n"
-                "  Try again later, pick a different episode, or use --scraper vidsrc for HTTP streaming."
-            )
-
-        player_fn(stream_url)
-
-        # Keep reading progress lines until the player exits (or streamer dies)
-        for line in proc.stdout:
-            try:
-                msg = json.loads(line.strip())
-            except (json.JSONDecodeError, AttributeError):
-                continue
-            if msg.get("status") == "progress":
-                downloaded = msg.get("downloaded", 0)
-                num_peers = msg.get("numPeers", 0)
-                print(f"  Progress: {msg.get('progress', 0)*100:.0f}%  ({downloaded//1048576} MB) peers: {num_peers}", file=sys.stderr)
-    except:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-        proc.wait()
-        raise
-
-
 def download_video(url, title="", referer=None, output_dir=".", track_id=None):
     """Download an HLS stream using yt-dlp with a clean progress bar."""
     from .downloads import update as _track_update
@@ -765,8 +637,6 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
 
 
 def play(url, title="", player="auto", season=None, episode=None, referer=None, subtitle_url=None):
-    if url.startswith("magnet:"):
-        return _play_magnet(url, title, player, season, episode)
     if player == "auto":
         mpv = _mpv_path()
         vlc = _vlc_path()

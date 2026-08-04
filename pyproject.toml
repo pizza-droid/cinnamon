@@ -33,9 +33,6 @@ Repository = "https://github.com/pizza-droid/cinnamon"
 Issues = "https://github.com/pizza-droid/cinnamon/issues"
 
 [project.optional-dependencies]
-scrapers = [
-    "playwright>=1.60",
-]
 vidlink = [
     "pynacl>=1.5",
 ]

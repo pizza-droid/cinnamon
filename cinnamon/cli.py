@@ -959,18 +959,18 @@ def _resolve_and_play(show, season_num, ep_num, ep_name, scraper, player, qualit
         )
         return None
 
-    # Fallback chain: try the chosen scraper, then other builtin scrapers.
+    # Fallback chain: try the chosen scraper, then every other scraper.
     # Only auto-fallback when no scraper was explicitly requested. The anime
     # pair (anidb <-> anikoto) always falls back to each other: anidb is
     # rate-limited and anikoto's CDN hosts rotate, so a show the episode list
     # came from may still need the other source at resolve time.
-    builtins = [s["name"] for s in list_scrapers() if not s.get("optional")]
+    all_names = [s["name"] for s in list_scrapers()]
     if scraper:
         fallback_names = [scraper_name]
         if scraper_name in ("anime", "anikoto"):
             fallback_names.append("anikoto" if scraper_name == "anime" else "anime")
     else:
-        fallback_names = [scraper_name] + [n for n in builtins if n != scraper_name]
+        fallback_names = [scraper_name] + [n for n in all_names if n != scraper_name]
 
     console.print()
 
@@ -1033,9 +1033,6 @@ def _resolve_and_play(show, season_num, ep_num, ep_name, scraper, player, qualit
         return None
 
     if download:
-        if result.m3u8_url.startswith("magnet:"):
-            _print_error("Download not supported for magnet links.")
-            return None
         if range_track_id:
             track_id = range_track_id
         else:
@@ -1065,13 +1062,8 @@ def _resolve_and_play(show, season_num, ep_num, ep_name, scraper, player, qualit
 
     player_choice = player or config.get("default_player", "auto")
     try:
-        if result.m3u8_url.startswith("magnet:"):
-            console.print(f"  [{theme['info']}]Connecting to torrent swarm...[/{theme['info']}]")
-            play(result.m3u8_url, title=result.title, player=player_choice, season=season_num, episode=ep_num, referer=result.referer)
-            return None  # magnets: can't wait for process
-        else:
-            console.print(f"  [{theme['info']}]Opening in {player_choice.upper()}...[/{theme['info']}]")
-            return play(result.m3u8_url, title=result.title, player=player_choice, season=season_num, episode=ep_num, referer=result.referer, subtitle_url=result.subtitle_url)
+        console.print(f"  [{theme['info']}]Opening in {player_choice.upper()}...[/{theme['info']}]")
+        return play(result.m3u8_url, title=result.title, player=player_choice, season=season_num, episode=ep_num, referer=result.referer, subtitle_url=result.subtitle_url)
     except PlayerNotFoundError as e:
         _print_error(str(e))
         return None
@@ -2002,44 +1994,17 @@ def scrapers():
     table = Table(border_style="dim")
     table.add_column("Name", style="cyan")
     table.add_column("Description")
-    table.add_column("Source", style="yellow")
 
     for s in all_scrapers:
-        source = "built-in" if s.get("builtin") else "user"
-        table.add_row(s["name"], s["description"], source)
+        table.add_row(s["name"], s["description"])
 
     console.print(table)
 
-    from .scrapers import _OPTIONAL_SCRAPERS
-    if _OPTIONAL_SCRAPERS:
-        console.print()
-        console.print("[dim]Optional (install via[/dim] [cyan]cinnamon install <name>[/cyan][dim]):[/dim]")
-        for name, info in _OPTIONAL_SCRAPERS.items():
-            console.print(f"  [cyan]{name}[/cyan]  {info['description']}  [dim](needs: {info['deps']})[/dim]")
     console.print(
         "\n[dim]Tip: Drop a .py scraper in[/dim]"
         f" [cyan]{get_ensured_dirs()[1]}[/cyan]"
         "\n[dim]or set[/dim] [cyan]CINNAMON_SCRAPERS_PATH[/cyan] [dim]env var.[/dim]"
     )
-
-
-@cli.command()
-@click.argument("name")
-@_handle_errors
-def install(name):
-    """Install an optional scraper (vidsrc, torrentio)."""
-    from .scrapers import _OPTIONAL_SCRAPERS, install_optional
-
-    if name not in _OPTIONAL_SCRAPERS:
-        available = ", ".join(_OPTIONAL_SCRAPERS)
-        _print_error(f"Unknown optional scraper: {name}", f"Available: {available}")
-        return
-
-    try:
-        dst = install_optional(name)
-        _print_success(f"Installed [bold]{name}[/bold] scraper", f"Saved to {dst}")
-    except Exception as e:
-        _print_error(f"Failed to install {name}", str(e))
 
 
 @cli.command()

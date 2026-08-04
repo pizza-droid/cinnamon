@@ -17,7 +17,7 @@ class ScraperResult:
             raise ValueError("ScraperResult.title is required")
         if not self.m3u8_url:
             raise ValueError("ScraperResult.m3u8_url is required")
-        if not (self.m3u8_url.startswith("http") or self.m3u8_url.startswith("magnet:")):
+        if not self.m3u8_url.startswith("http"):
             raise ValueError(f"ScraperResult.m3u8_url must be a valid URL, got: {self.m3u8_url}")
 
 

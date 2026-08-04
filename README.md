@@ -95,7 +95,6 @@ cinnamon search "Breaking Bad" -d -e 1-5
 | `cinnamon config history show` | Show whether history tracking is enabled |
 | `cinnamon config history toggle [on/off]` | Enable or disable via config |
 | `cinnamon scrapers` | See available streaming sources |
-| `cinnamon install <name>` | Add an optional scraper (vidsrc, torrentio) |
 | `cinnamon update` | Check for and install the latest version |
 | `cinnamon config show` | View your settings |
 
@@ -125,19 +124,9 @@ cinnamon search "Breaking Bad" -d -e 1-5
 | `anime` | Anime from anidb.app (HLS, sub & dub) |
 | `anikoto` | Anime from anikototv.to (HLS, sub & dub, auto-fallback for anime) |
 | `dulo` | TV shows & movies from dulo.cx (own Cloudflare worker CDN, HLS) |
-
-
-**Optional (install with `cinnamon install <name>`):**
-
-| Name | Needs |
-|---|---|
-| `vidsrc` | `pip install "cinnamon[scrapers]"` then `playwright install chromium` |
-| `torrentio` | `npm install` (torrent playback) |
-
-```bash
-cinnamon install torrentio
-cinnamon config default-scraper torrentio
-```
+| `nova` | TV shows & movies from novahd.cc (direct CDN HLS + subtitles) |
+| `pressplayz` | TV shows & movies from vidspark.to (pressplayz's main server; limited catalog) |
+| `cornclick` | TV shows & movies from cornclick.com (direct HLS via CDN proxy) |
 
 ---
 
