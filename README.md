@@ -146,7 +146,7 @@ cinnamon config set-api-key YOUR_KEY
 
 Anime movies now work (both sub and dub). Use `--sub` or `--dub` to pick your translation, or just run the command and it will ask.
 
-This project is mostly vibe coded and our lazy ass didnt even write more than 300 lines of code.
+This project is mostly vibe coded, so
 feel free to give us feedback so we can improve this project and make it as good as possible.
 
 inspired by [ani-cli](https://github.com/pystardust/ani-cli)
