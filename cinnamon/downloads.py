@@ -12,6 +12,8 @@ def _data_dir():
     if _DATA_DIR is None:
         if sys.platform == "win32":
             base = os.environ.get("APPDATA", os.path.expanduser("~"))
+        elif xdg := os.environ.get("XDG_DATA_HOME"):
+            base = xdg
         else:
             base = os.path.join(os.path.expanduser("~"), ".local", "share")
         _DATA_DIR = os.path.join(base, "cinnamon")

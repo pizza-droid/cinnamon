@@ -145,6 +145,48 @@ def test_watch_movie_by_id():
     _run("watch movie by id", ["watch", "--id", "10", "-t", "movie"], "")
 
 
+def test_watch_movie_fallback_chain():
+    from cinnamon.errors import ScraperNoStreamError
+
+    class _Fail:
+        name = "webstream"
+        description = "fake failing"
+        def search(self, q):
+            return []
+        def resolve(self, info):
+            raise ScraperNoStreamError("webstream", "No HTTP stream found for X")
+
+    class _Good:
+        name = "dulo"
+        description = "fake good"
+        def search(self, q):
+            return []
+        def resolve(self, info):
+            return _FakeResult(title=f"{info.get('show', '?')} (Auto)")
+
+    def gs(name):
+        if name == "webstream":
+            return _Fail()
+        if name == "dulo":
+            return _Good()
+        return None
+
+    old = (c._get_tmdb, c.get_scraper, c.list_scrapers)
+    try:
+        _install_fakes()
+        c.get_scraper = gs
+        c.list_scrapers = lambda: [
+            {"name": "webstream", "description": "f", "builtin": True},
+            {"name": "dulo", "description": "g", "builtin": True},
+        ]
+        r = CliRunner().invoke(c.cli, ["watch", "--id", "10", "-t", "movie", "--info-only"], input="")
+        assert r.exit_code == 0, r.output
+        assert "Stream ready" in r.output, r.output
+        print("[ ok ] movie fallback chain (webstream fails -> dulo)")
+    finally:
+        c._get_tmdb, c.get_scraper, c.list_scrapers = old
+
+
 def test_watch_combined_query_movie():
     # no --type: combined search, pick the movie (index 2 in fake: tv(2)+movie(1))
     _run("watch combined -> movie", ["watch", "--query", "The"], "3\n")
@@ -513,11 +555,9 @@ def test_q_style_builds():
 
 
 def test_q_style_all_themes():
+    orig = c.load_config
     for theme in ("cinnamon", "ocean", "mono"):
-        try:
-            c.load_config = lambda: {**c.DEFAULTS, "theme": theme} if hasattr(c, "DEFAULTS") else {}
-        except Exception:
-            pass
+        c.load_config = lambda theme=theme: {**orig(), "theme": theme}
     # just rebuild for each theme via get_theme path is config-driven; smoke only
     try:
         s = c._q_style()
@@ -525,6 +565,8 @@ def test_q_style_all_themes():
     except Exception as e:
         print(f"[FAIL] _q_style themes: {type(e).__name__}: {e}")
         FAILS.append("q_style_themes")
+    finally:
+        c.load_config = orig
 
 
 def main():
@@ -537,6 +579,7 @@ def main():
     test_search_movie()
     test_watch_by_id()
     test_watch_movie_by_id()
+    test_watch_movie_fallback_chain()
     test_watch_combined_query_movie()
     test_watch_combined_query_tv()
     test_anime_flow()

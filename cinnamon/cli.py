@@ -949,7 +949,7 @@ def _resolve_and_play(show, season_num, ep_num, ep_name, scraper, player, qualit
     show_id = show["id"]
 
     config = load_config()
-    scraper_name = scraper or config.get("default_scraper", "example")
+    scraper_name = scraper or config.get("default_scraper", "webstream")
     scraper_instance = get_scraper(scraper_name)
     if not scraper_instance:
         available = [s["name"] for s in list_scrapers()]
@@ -1094,8 +1094,10 @@ def _play_movie(show, scraper, player, quality, info_only, download=False):
 
     movie_show = {"name": show_name, "id": show_id, "title": show_name}
     while True:
+        # Pass the raw --scraper flag down so the fallback chain runs when no
+        # explicit scraper was requested (same as the TV flow).
         proc = _resolve_and_play(
-            movie_show, None, None, f"{show_name}", scraper_name,
+            movie_show, None, None, f"{show_name}", scraper,
             player, quality, info_only, download,
         )
 
@@ -1107,7 +1109,7 @@ def _play_movie(show, scraper, player, quality, info_only, download=False):
         except AttributeError:
             return
 
-        _set_history(show_name, None, None, scraper=scraper_name, quality=quality)
+        _set_history(show_name, None, None, scraper=scraper, quality=quality)
 
         console.print()
         try:
@@ -1661,13 +1663,7 @@ def _interactive_episode_picker(tmdb, show, scraper, player, quality, info_only,
 # ---------------------------------------------------------------------------
 
 
-@cli.command()
-@click.argument("url")
-@click.option("--player", help="Player: vlc, mpv, or auto")
-@click.option("--title", default="", help="Media title")
-@_handle_errors
-def play_url(url, player, title):
-    """Play a direct m3u8 URL in VLC or mpv."""
+def _play_direct(url, player, title):
     config = load_config()
     player_choice = player or config.get("default_player", "auto")
 
@@ -1678,6 +1674,26 @@ def play_url(url, player, title):
         _print_error(str(e))
     except ValueError as e:
         _print_error(str(e))
+
+
+@cli.command("play-url")
+@click.argument("url")
+@click.option("--player", help="Player: vlc, mpv, or auto")
+@click.option("--title", default="", help="Media title")
+@_handle_errors
+def play_url(url, player, title):
+    """Play a direct m3u8 URL in VLC or mpv."""
+    _play_direct(url, player, title)
+
+
+@cli.command("play")
+@click.argument("url")
+@click.option("--player", help="Player: vlc, mpv, or auto")
+@click.option("--title", default="", help="Media title")
+@_handle_errors
+def play_alias(url, player, title):
+    """Play a direct m3u8 URL in VLC or mpv (alias for play-url)."""
+    _play_direct(url, player, title)
 
 
 # ---------------------------------------------------------------------------
@@ -1850,7 +1866,7 @@ def config_show():
     table.add_column("Value", style="white")
 
     table.add_row("TMDB API Key", masked or "[dim]not set[/dim]")
-    table.add_row("Default scraper", cfg.get("default_scraper", "example"))
+    table.add_row("Default scraper", cfg.get("default_scraper", "webstream"))
     table.add_row("Default player", cfg.get("default_player", "auto"))
     table.add_row("Theme", cfg.get("theme", "cinnamon"))
 
