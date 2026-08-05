@@ -150,3 +150,7 @@ This project is mostly vibe coded, so
 feel free to give us feedback so we can improve this project and make it as good as possible.
 
 inspired by [ani-cli](https://github.com/pystardust/ani-cli)
+
+---
+
+[Contributing](CONTRIBUTING.md) · [Disclaimer](DISCLAIMER.md)
