@@ -47,18 +47,21 @@ def _save(h):
 
 def set_history(title, season, episode, scraper=None, translation=None, quality=None):
     from .config import load_config
+
     if not load_config().get("history_enabled", True):
         return
     h = _load()
-    h.append({
-        "title": title,
-        "season": season,
-        "episode": episode,
-        "timestamp": time.time(),
-        "scraper": scraper,
-        "translation": translation,
-        "quality": quality,
-    })
+    h.append(
+        {
+            "title": title,
+            "season": season,
+            "episode": episode,
+            "timestamp": time.time(),
+            "scraper": scraper,
+            "translation": translation,
+            "quality": quality,
+        }
+    )
     _save(h)
 
 

@@ -15,7 +15,7 @@ authors = [
 keywords = ["tv", "movies", "anime", "streaming", "mpv", "vlc", "tmdb", "anilist", "cli"]
 classifiers = [
     "Environment :: Console",
-    "License :: Other/Proprietary License",
+    "License :: Creative Commons Attribution Non-Commercial (CC BY-NC)",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Topic :: Utilities",
@@ -57,4 +57,3 @@ select = ["E", "F", "I", "W", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
 "cinnamon/scrapers/_vidlink_crypto.py" = ["E702"]
-

@@ -17,6 +17,7 @@ and m3u8 fetch all work without cookies, rate limiting or Cloudflare
 challenges; ~100 server resolutions across series/season/episode spread had
 zero failures.
 """
+
 import re
 import time as _time
 from urllib.parse import urlparse
@@ -32,8 +33,7 @@ from .base import BaseScraper, ScraperResult
 
 _BASE = "https://anikototv.to"
 _BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
 TIMEOUT = 12
 
@@ -51,11 +51,13 @@ def _pace():
 
 def _new_session(ua=None):
     s = requests.Session()
-    s.headers.update({
-        "User-Agent": ua or _BROWSER_UA,
-        "Accept": "application/json, text/html, */*",
-        "Accept-Language": "en-US,en;q=0.9",
-    })
+    s.headers.update(
+        {
+            "User-Agent": ua or _BROWSER_UA,
+            "Accept": "application/json, text/html, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+    )
     retry = Retry(
         total=2,
         backoff_factor=0.5,
@@ -113,14 +115,16 @@ def _parse_search_html(html):
         html,
         re.S,
     ):
-        results.append({
-            "anime_id": int(m.group(1)),
-            "slug": m.group(2),
-            "sub": int(m.group(3) or 0),
-            "dub": int(m.group(4) or 0),
-            "type": m.group(5).strip(),
-            "title": m.group(6).strip(),
-        })
+        results.append(
+            {
+                "anime_id": int(m.group(1)),
+                "slug": m.group(2),
+                "sub": int(m.group(3) or 0),
+                "dub": int(m.group(4) or 0),
+                "type": m.group(5).strip(),
+                "title": m.group(6).strip(),
+            }
+        )
     return results
 
 

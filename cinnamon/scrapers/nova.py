@@ -41,14 +41,18 @@ def _pick_source(sources, quality=""):
             if target in q and "hevc" not in q:
                 return s
     if quality == "best":
+
         def _res(s):
             m = re.search(r"(\d+)", str(s.get("quality", "")))
             return int(m.group(1)) if m else 0
+
         return max(hls, key=_res)
     if quality == "worst":
+
         def _res(s):
             m = re.search(r"(\d+)", str(s.get("quality", "")))
             return int(m.group(1)) if m else 0
+
         return min(hls, key=_res)
     return hls[0]
 
@@ -87,11 +91,13 @@ class NovaScraper(BaseScraper):
             return []
         out = []
         for item in data.get("results", []) or []:
-            out.append({
-                "title": item.get("title"),
-                "id": item.get("tmdbId"),
-                "media_type": "tv" if item.get("type") == "show" else item.get("type"),
-            })
+            out.append(
+                {
+                    "title": item.get("title"),
+                    "id": item.get("tmdbId"),
+                    "media_type": "tv" if item.get("type") == "show" else item.get("type"),
+                }
+            )
         return out
 
     def resolve(self, episode_info):
@@ -184,6 +190,7 @@ class NovaScraper(BaseScraper):
 def _english_subtitle(subtitles):
     def _u(sub):
         return sub.get("url") or sub.get("file")
+
     eng = None
     for sub in subtitles or []:
         lang = (sub.get("language") or sub.get("lang") or sub.get("label") or "").strip().lower()

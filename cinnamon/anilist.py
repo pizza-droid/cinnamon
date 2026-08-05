@@ -178,15 +178,17 @@ def get_schedule(days=7):
         for s in schedules:
             media = s.get("media", {})
             title = media.get("title", {}) or {}
-            results.append({
-                "airing_at": s.get("airingAt", 0),
-                "episode": s.get("episode"),
-                "title_romaji": title.get("romaji", "") or "",
-                "title_english": title.get("english", "") or "",
-                "format": media.get("format", ""),
-                "popularity": media.get("popularity", 0) or 0,
-                "score": media.get("averageScore", 0) or 0,
-            })
+            results.append(
+                {
+                    "airing_at": s.get("airingAt", 0),
+                    "episode": s.get("episode"),
+                    "title_romaji": title.get("romaji", "") or "",
+                    "title_english": title.get("english", "") or "",
+                    "format": media.get("format", ""),
+                    "popularity": media.get("popularity", 0) or 0,
+                    "score": media.get("averageScore", 0) or 0,
+                }
+            )
         return results
     except requests.ConnectionError:
         raise CinnamonError("Could not reach AniList. Check your internet connection.")

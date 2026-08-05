@@ -38,8 +38,7 @@ def _force_ipv4():
 
 _BASE = "https://anidb.app"
 _BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 TIMEOUT = 15
 
@@ -61,11 +60,13 @@ def _new_session(ua=None):
     """Build a requests.Session with retries, IPv4-biased DNS and a seeded
     anidb session cookie (the JSON API 403s without one)."""
     s = requests.Session()
-    s.headers.update({
-        "User-Agent": ua or _BROWSER_UA,
-        "Accept": "application/json, text/html, */*",
-        "Accept-Language": "en-US,en;q=0.9",
-    })
+    s.headers.update(
+        {
+            "User-Agent": ua or _BROWSER_UA,
+            "Accept": "application/json, text/html, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+    )
     retry = Retry(
         total=3,
         backoff_factor=1.0,
@@ -110,9 +111,7 @@ def _get(session, path, referer=None, accept_json=False):
             with _force_ipv4():
                 resp = session.get(_BASE + path, headers=headers, timeout=TIMEOUT)
         except (requests.ConnectionError, requests.Timeout) as e:
-            raise ScraperNetworkError(
-                "anidb", f"Could not reach anidb.app (check your connection / DNS): {e}"
-            )
+            raise ScraperNetworkError("anidb", f"Could not reach anidb.app (check your connection / DNS): {e}")
         if resp.status_code == 200:
             return resp
         if resp.status_code in (403, 429) and attempt == 0:
@@ -155,15 +154,17 @@ def _anidb_search(session, query):
         if slug in seen:
             continue
         seen.add(slug)
-        card = html[m.start():m.start() + 3000]
+        card = html[m.start() : m.start() + 3000]
         img = re.search(r'<img src="([^"]+)"', card)
         badge = re.search(r'class="badge[^"]*"[^>]*>\s*([A-Za-z][A-Za-z ]*)\s*</span>', card)
-        results.append({
-            "slug": slug,
-            "title": title or slug.replace("-", " "),
-            "image": img.group(1) if img else "",
-            "type": badge.group(1) if badge else "TV",
-        })
+        results.append(
+            {
+                "slug": slug,
+                "title": title or slug.replace("-", " "),
+                "image": img.group(1) if img else "",
+                "type": badge.group(1) if badge else "TV",
+            }
+        )
     return results
 
 
@@ -240,6 +241,7 @@ def _find_episode_id(episodes, ep_num):
 def _anidb_embed_stream(session, embed_url):
     """Extract the master m3u8 from an anidb /embed/ page (jwplayer setup)."""
     from urllib.parse import urlparse
+
     path = urlparse(embed_url).path or "/"
     resp = _get(session, path, referer=_BASE + "/")
     m = re.search(r"file:\s*['\"](https?://[^'\"]+\.m3u8[^'\"]*)['\"]", resp.text)

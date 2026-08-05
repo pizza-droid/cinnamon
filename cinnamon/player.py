@@ -285,6 +285,7 @@ def _referer_proxy_url(target_url, referer):
 
     def _rewrite_playlist(body, base_url):
         from urllib.parse import urljoin
+
         # Rewrite a bare absolute/relative URL (playlist media lines) to proxy.
         def repl(raw):
             if raw.startswith("http://127.0.0.1") or raw.startswith("https://127.0.0.1"):
@@ -300,16 +301,16 @@ def _referer_proxy_url(target_url, referer):
                 # Rewrite URI="..." and url="..." attributes inside tags.
                 line = re.sub(
                     r'(URI=")([^"]+)(")',
-                    lambda mm: mm.group(1)
-                    + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}"
-                    + mm.group(3),
+                    lambda mm: (
+                        mm.group(1) + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}" + mm.group(3)
+                    ),
                     line,
                 )
                 line = re.sub(
                     r'(url=")([^"]+)(")',
-                    lambda mm: mm.group(1)
-                    + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}"
-                    + mm.group(3),
+                    lambda mm: (
+                        mm.group(1) + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}" + mm.group(3)
+                    ),
                     line,
                 )
                 out.append(line)
@@ -327,7 +328,7 @@ def _referer_proxy_url(target_url, referer):
         def do_GET(self):
             try:
                 if self.path.startswith("/_p/"):
-                    real = _dec(self.path[len("/_p/"):])
+                    real = _dec(self.path[len("/_p/") :])
                     with self._fetch(real) as resp:
                         ctype = resp.headers.get("Content-Type", "application/octet-stream")
                         body = resp.read()
@@ -388,10 +389,14 @@ def _probe_local_video(local_url, timeout=8.0):
     Accepts both direct video (video/*) and playlist manifests (.m3u8/.mpd,
     which the proxy rewrites to point back at itself)."""
     import urllib.request
+
     _PLAYLIST_TYPES = (
-        "application/vnd.apple.mpegurl", "application/x-mpegurl",
-        "application/dash+xml", "application/vnd.apple.mpegurl.adaptive",
-        "text/plain", "text/xml",
+        "application/vnd.apple.mpegurl",
+        "application/x-mpegurl",
+        "application/dash+xml",
+        "application/vnd.apple.mpegurl.adaptive",
+        "text/plain",
+        "text/xml",
     )
     try:
         req = urllib.request.Request(local_url, headers={"Range": "bytes=0-65535"})
@@ -403,10 +408,13 @@ def _probe_local_video(local_url, timeout=8.0):
             # Reject obvious HTML/error pages (Cloudflare interstitial, etc.).
             if b"<html" in data[:512].lower() or b"cloudflare" in data[:512].lower():
                 return False
-            if (ctype.startswith("video/") or ctype.startswith("audio/")
-                    or ctype.startswith("image/")
-                    or any(ctype.startswith(t) for t in _PLAYLIST_TYPES)
-                    or ctype.startswith("application/")):
+            if (
+                ctype.startswith("video/")
+                or ctype.startswith("audio/")
+                or ctype.startswith("image/")
+                or any(ctype.startswith(t) for t in _PLAYLIST_TYPES)
+                or ctype.startswith("application/")
+            ):
                 return True
             return False
     except urllib.error.HTTPError as e:
@@ -441,9 +449,7 @@ def _launch(player_name, cmd, probe_url=None):
             "quality, or title.",
         )
     try:
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
-        )
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     except OSError as e:
         hint = (
             f" — try reinstalling with: pkg install {player_name}"
@@ -485,8 +491,7 @@ def _launch(player_name, cmd, probe_url=None):
         msg += f": {err[:300]}"
     else:
         msg += (
-            " — the stream could not be loaded (source may be down or blocked). "
-            "Try another scraper, quality, or title."
+            " — the stream could not be loaded (source may be down or blocked). Try another scraper, quality, or title."
         )
     raise PlayerLaunchError(player_name, msg)
 
@@ -510,9 +515,17 @@ def play_mpv(url, title="", referer=None, subtitle_url=None):
         raise PlayerNotFoundError("mpv")
     if _in_termux():
         return _termux_open(url, "mpv", referer=referer, user_agent=DEFAULT_UA)
-    cmd = [exe, f"--title={title}", "--alang=eng", "--force-window",
-           "--cache=yes", "--cache-secs=300", "--ytdl=no",
-           "--network-timeout=20", "--keep-open=no"]
+    cmd = [
+        exe,
+        f"--title={title}",
+        "--alang=eng",
+        "--force-window",
+        "--cache=yes",
+        "--cache-secs=300",
+        "--ytdl=no",
+        "--network-timeout=20",
+        "--keep-open=no",
+    ]
     if referer:
         # All Referer-gated CDNs (vidlink's bcdn/stormvv, vixsrc's segment
         # hosts — both Cloudflare-fronted) reject hotlinks lacking a
@@ -545,6 +558,7 @@ def play_mpv(url, title="", referer=None, subtitle_url=None):
 
 def _download_subtitle(url):
     import requests
+
     fd, path = tempfile.mkstemp(suffix=".srt", prefix="cinnamon_sub_")
     r = requests.get(url, timeout=15, headers={"User-Agent": DEFAULT_UA})
     r.raise_for_status()
@@ -568,11 +582,19 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
     outtmpl = os.path.join(output_dir, f"{safe}.%(ext)s")
 
     cmd = [
-        exe, "--no-mtime", "--no-warnings", "-o", outtmpl,
-        "--retries", "10",
-        "--fragment-retries", "10",
-        "--retry-sleep", "2",
-        "--socket-timeout", "60",
+        exe,
+        "--no-mtime",
+        "--no-warnings",
+        "-o",
+        outtmpl,
+        "--retries",
+        "10",
+        "--fragment-retries",
+        "10",
+        "--retry-sleep",
+        "2",
+        "--socket-timeout",
+        "60",
     ]
     if referer:
         cmd += ["--referer", referer]
@@ -584,11 +606,15 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
     print(f"Downloading to {os.path.abspath(output_dir)}", file=sys.stderr)
 
     proc = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1,
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
     )
 
     import re
+
     last_pct = -1
     last_error = ""
     try:
@@ -611,7 +637,9 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
                     eta_str = f" ETA {eta}" if eta else ""
                     print(
                         f"\r  {bar}  {pct:>5.1f}%  {size_val:.1f}{unit}{eta_str}    ",
-                        end="", file=sys.stderr, flush=True,
+                        end="",
+                        file=sys.stderr,
+                        flush=True,
                     )
                 else:
                     print(f"\r  {line.rstrip():<50}", file=sys.stderr, flush=True)

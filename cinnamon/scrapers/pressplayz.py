@@ -29,11 +29,13 @@ class PressPlayzScraper(BaseScraper):
             raise ScraperParseError(self.name, "Missing tmdb_id/movie_id/tv_id in episode_info")
 
         session = requests.Session()
-        session.headers.update({
-            "User-Agent": UA,
-            "x-player-key": self._player_key,
-            "Referer": f"{self.base}/",
-        })
+        session.headers.update(
+            {
+                "User-Agent": UA,
+                "x-player-key": self._player_key,
+                "Referer": f"{self.base}/",
+            }
+        )
 
         if media_type == "movie":
             path = f"/api/vidora/v1/movie/{tmdb_id}"

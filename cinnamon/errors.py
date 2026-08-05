@@ -1,5 +1,3 @@
-
-
 class CinnamonError(Exception):
     """Base for all cinnamon errors."""
 
@@ -38,8 +36,7 @@ class TMDBConnectionError(TMDBError):
 class TMDBAuthError(TMDBError):
     def __init__(self):
         super().__init__(
-            "Your TMDB API key is invalid or has been revoked.\n"
-            "  Run [bold]cinnamon setup[/bold] to update it.",
+            "Your TMDB API key is invalid or has been revoked.\n  Run [bold]cinnamon setup[/bold] to update it.",
             status_code=401,
         )
 
@@ -115,9 +112,7 @@ class ScraperParseError(ScraperError):
 
 class ScraperNoStreamError(ScraperError):
     def __init__(self, scraper, message=None):
-        super().__init__(
-            message or f"Scraper [bold]{scraper}[/bold] found no streams for this episode."
-        )
+        super().__init__(message or f"Scraper [bold]{scraper}[/bold] found no streams for this episode.")
 
 
 class PlayerError(CinnamonError):
@@ -126,9 +121,7 @@ class PlayerError(CinnamonError):
 
 class PlayerNotFoundError(PlayerError):
     def __init__(self, player="auto"):
-        msg = (
-            "No media player found."
-        )
+        msg = "No media player found."
         if player in ("mpv", "auto"):
             msg += "\n  Install mpv: https://mpv.io"
         if player in ("vlc", "auto"):

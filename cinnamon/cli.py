@@ -68,10 +68,12 @@ def _is_anime(show):
 def _print_error(title, detail=None):
     t = get_theme()
     if detail:
-        console.print(Panel(
-    f"[{t['error']}]{title}[/{t['error']}]\n[{t['dim']}]{detail}[/{t['dim']}]",
-    border_style=t["error"],
-))
+        console.print(
+            Panel(
+                f"[{t['error']}]{title}[/{t['error']}]\n[{t['dim']}]{detail}[/{t['dim']}]",
+                border_style=t["error"],
+            )
+        )
     else:
         console.print(Panel(f"[{t['error']}]{title}[/{t['error']}]", border_style=t["error"]))
 
@@ -79,10 +81,12 @@ def _print_error(title, detail=None):
 def _print_success(title, detail=None):
     t = get_theme()
     if detail:
-        console.print(Panel(
-    f"[{t['success']}]{title}[/{t['success']}]\n[{t['dim']}]{detail}[/{t['dim']}]",
-    border_style=t["success"],
-))
+        console.print(
+            Panel(
+                f"[{t['success']}]{title}[/{t['success']}]\n[{t['dim']}]{detail}[/{t['dim']}]",
+                border_style=t["success"],
+            )
+        )
     else:
         console.print(Panel(f"[{t['success']}]{title}[/{t['success']}]", border_style=t["success"]))
 
@@ -90,10 +94,12 @@ def _print_success(title, detail=None):
 def _print_info(title, detail=None):
     t = get_theme()
     if detail:
-        console.print(Panel(
-    f"[{t['info']}]{title}[/{t['info']}]\n[{t['dim']}]{detail}[/{t['dim']}]",
-    border_style=t["info"],
-))
+        console.print(
+            Panel(
+                f"[{t['info']}]{title}[/{t['info']}]\n[{t['dim']}]{detail}[/{t['dim']}]",
+                border_style=t["info"],
+            )
+        )
     else:
         console.print(Panel(f"[{t['info']}]{title}[/{t['info']}]", border_style=t["info"]))
 
@@ -153,6 +159,7 @@ def _bind_esc_back(prompt):
     menus can treat it as a back button (questionary ignores ESC by default)."""
     try:
         from prompt_toolkit.keys import Keys
+
         bindings = prompt.application.key_bindings
 
         @bindings.add(Keys.Escape, eager=True)
@@ -169,9 +176,7 @@ def _select(message, choices, default=None, **kwargs):
     sentinel so the caller can step back to the previous menu."""
     kwargs.setdefault("pointer", _POINTER)
     try:
-        prompt = questionary.select(
-            message, choices=choices, default=default, style=_q_style(), **kwargs
-        )
+        prompt = questionary.select(message, choices=choices, default=default, style=_q_style(), **kwargs)
         _bind_esc_back(prompt)
         return prompt.unsafe_ask()
     except Exception:
@@ -356,6 +361,7 @@ def _merge_and_rank_results(
 
     def norm_title(t: str) -> str:
         import re
+
         return re.sub(r"[^\w]", "", t.lower())
 
     q_norm = norm_title(query)
@@ -526,7 +532,7 @@ def _run_unified_search(query: str, tmdb_only: bool = False) -> dict | None:
     results = _narrow_and_search(query, tmdb_only=tmdb_only)
 
     if not results:
-        _print_info(f"No results found for \"{query}\".")
+        _print_info(f'No results found for "{query}".')
         return None
 
     show = _pick_search_result(results, "Select a title:")
@@ -571,6 +577,7 @@ def _find_show_anidb(session, show_dict):
     """Try to find an anime on anidb using all available title variants
     from an AniList result dict (english, romaji, native)."""
     from .scrapers.anime import _find_show
+
     titles = show_dict.get("title", {})
     tried = set()
     for key in ("english", "romaji", "native"):
@@ -585,10 +592,16 @@ def _find_show_anidb(session, show_dict):
     return None
 
 
-def _handle_anime_selection(show: dict, season: int | None, ep_str: str | None,
-                            player: str | None, quality: str | None,
-                            info_only: bool, download: bool,
-                            scraper: str | None):
+def _handle_anime_selection(
+    show: dict,
+    season: int | None,
+    ep_str: str | None,
+    player: str | None,
+    quality: str | None,
+    info_only: bool,
+    download: bool,
+    scraper: str | None,
+):
     """Route an anime result through the anime flow (anidb with anikoto
     fallback)."""
     import requests as _req
@@ -616,7 +629,7 @@ def _handle_anime_selection(show: dict, season: int | None, ep_str: str | None,
             episodes_detail = _anikoto_episodes(session, anikoto_id)
 
     if not anidb_id and not anikoto_id:
-        _print_error(f"No match for \"{show_name}\" on anidb or anikoto.")
+        _print_error(f'No match for "{show_name}" on anidb or anikoto.')
         return
     if not episodes_detail:
         _print_error("No episode data from the anime source.")
@@ -630,11 +643,15 @@ def _handle_anime_selection(show: dict, season: int | None, ep_str: str | None,
             if last.get("episode"):
                 resume_ep = last["episode"] + 1
                 try:
-                    answer = Prompt.ask(
-                        f"  Resume from [bold]S{last.get('season', 1)}E{resume_ep}[/bold]? [dim](y/n)[/dim]",
-                        default="y",
-                        show_default=False,
-                    ).strip().lower()
+                    answer = (
+                        Prompt.ask(
+                            f"  Resume from [bold]S{last.get('season', 1)}E{resume_ep}[/bold]? [dim](y/n)[/dim]",
+                            default="y",
+                            show_default=False,
+                        )
+                        .strip()
+                        .lower()
+                    )
                     if answer in ("", "y", "yes"):
                         ep_str = str(resume_ep)
                 except (EOFError, KeyboardInterrupt):
@@ -642,15 +659,32 @@ def _handle_anime_selection(show: dict, season: int | None, ep_str: str | None,
 
     anilist_id = show.get("id") if show.get("_source") == "anilist" else None
     return _run_anime_flow(
-        show_name, episodes_detail, season, ep_str, player, quality, info_only, download,
-        anidb_id=anidb_id, anilist_id=anilist_id, anikoto_id=anikoto_id,
+        show_name,
+        episodes_detail,
+        season,
+        ep_str,
+        player,
+        quality,
+        info_only,
+        download,
+        anidb_id=anidb_id,
+        anilist_id=anilist_id,
+        anikoto_id=anikoto_id,
     )
 
 
-def _handle_tv_selection(show: dict, tmdb, season: int | None, ep_start: int | None,
-                         ep_end: int | None, scraper: str | None,
-                         player: str | None, quality: str | None,
-                         info_only: bool, download: bool):
+def _handle_tv_selection(
+    show: dict,
+    tmdb,
+    season: int | None,
+    ep_start: int | None,
+    ep_end: int | None,
+    scraper: str | None,
+    player: str | None,
+    quality: str | None,
+    info_only: bool,
+    download: bool,
+):
     """Route a TV result through the episode picker."""
     mtype = show.get("_media_type", "tv")
     title_key = "name" if mtype == "tv" else "title"
@@ -667,8 +701,16 @@ def _handle_tv_selection(show: dict, tmdb, season: int | None, ep_start: int | N
 
     if season is not None and ep_start is not None:
         _play_with_menu(
-            show, season, ep_start, ep_end, f"S{season:02d}E{ep_start:02d}",
-            scraper, player, quality, info_only, download,
+            show,
+            season,
+            ep_start,
+            ep_end,
+            f"S{season:02d}E{ep_start:02d}",
+            scraper,
+            player,
+            quality,
+            info_only,
+            download,
         )
         return None
 
@@ -679,10 +721,16 @@ def _handle_tv_selection(show: dict, tmdb, season: int | None, ep_start: int | N
     return _interactive_episode_picker(tmdb, show, scraper, player, quality, info_only, download, ep_start, ep_end)
 
 
-def _handle_search_selection(show: dict, season: int | None, ep_str: str | None,
-                             player: str | None, quality: str | None,
-                             info_only: bool, download: bool,
-                             scraper: str | None):
+def _handle_search_selection(
+    show: dict,
+    season: int | None,
+    ep_str: str | None,
+    player: str | None,
+    quality: str | None,
+    info_only: bool,
+    download: bool,
+    scraper: str | None,
+):
     """Route a search result to the appropriate handler. Returns _BACK when
     the user pressed ESC all the way out of the detail pickers."""
     mtype = show.get("_media_type", "tv")
@@ -707,8 +755,16 @@ def _handle_search_selection(show: dict, season: int | None, ep_str: str | None,
 
     if season is not None and ep_start is not None:
         _play_with_menu(
-            show, season, ep_start, ep_end, f"S{season:02d}E{ep_start:02d}",
-            scraper, player, quality, info_only, download,
+            show,
+            season,
+            ep_start,
+            ep_end,
+            f"S{season:02d}E{ep_start:02d}",
+            scraper,
+            player,
+            quality,
+            info_only,
+            download,
         )
         return None
 
@@ -868,8 +924,17 @@ def _parse_episode(ep_str):
 
 
 def _play_with_menu(
-    show, season_num, ep_start, ep_end, ep_name, scraper, player, quality, info_only,
-    download=False, translation=None,
+    show,
+    season_num,
+    ep_start,
+    ep_end,
+    ep_name,
+    scraper,
+    player,
+    quality,
+    info_only,
+    download=False,
+    translation=None,
 ):
     """Play episode(s), then show interactive menu until user quits."""
 
@@ -883,25 +948,38 @@ def _play_with_menu(
             _print_error("Episode ranges are only supported with --download.")
             return
         from .downloads import create as _track_create
+
         show_name = show.get("name", "?")
-        range_track_id = _track_create({
-            "title": show_name,
-            "url": "",
-            "tv_id": show.get("id", 0),
-            "season": season_num,
-            "episode": f"{ep_start}-{ep_end}",
-            "quality": quality or "",
-            "referer": "",
-            "scraper": scraper,
-            "translation": translation or "",
-        })
+        range_track_id = _track_create(
+            {
+                "title": show_name,
+                "url": "",
+                "tv_id": show.get("id", 0),
+                "season": season_num,
+                "episode": f"{ep_start}-{ep_end}",
+                "quality": quality or "",
+                "referer": "",
+                "scraper": scraper,
+                "translation": translation or "",
+            }
+        )
         from .downloads import update as _track_update
+
         try:
             for ep_num in range(ep_start, ep_end + 1):
                 ep_name = f"S{season_num:02d}E{ep_num:02d}"
                 _resolve_and_play(
-                    show, season_num, ep_num, ep_name, scraper, player, quality, info_only,
-                    download, translation=translation, range_track_id=range_track_id,
+                    show,
+                    season_num,
+                    ep_num,
+                    ep_name,
+                    scraper,
+                    player,
+                    quality,
+                    info_only,
+                    download,
+                    translation=translation,
+                    range_track_id=range_track_id,
                 )
                 _save_history(ep_num)
                 console.print()
@@ -914,8 +992,16 @@ def _play_with_menu(
     ep_num = ep_start
     while True:
         proc = _resolve_and_play(
-            show, season_num, ep_num, ep_name, scraper, player, quality, info_only,
-            download, translation=translation,
+            show,
+            season_num,
+            ep_num,
+            ep_name,
+            scraper,
+            player,
+            quality,
+            info_only,
+            download,
+            translation=translation,
         )
 
         if proc is None or info_only or download:
@@ -966,8 +1052,17 @@ def _play_with_menu(
 
 
 def _resolve_and_play(
-    show, season_num, ep_num, ep_name, scraper, player, quality, info_only,
-    download=False, translation=None, range_track_id=None,
+    show,
+    season_num,
+    ep_num,
+    ep_name,
+    scraper,
+    player,
+    quality,
+    info_only,
+    download=False,
+    translation=None,
+    range_track_id=None,
 ):
     show_name = show.get("name", "?")
     show_id = show["id"]
@@ -1047,10 +1142,12 @@ def _resolve_and_play(
 
     theme = get_theme()
     console.clear()
-    console.print(Panel(
-        f"[{theme['success']}]Stream ready![/{theme['success']}]  [bold]{result.title}[/bold]",
-        border_style=theme["success"],
-    ))
+    console.print(
+        Panel(
+            f"[{theme['success']}]Stream ready![/{theme['success']}]  [bold]{result.title}[/bold]",
+            border_style=theme["success"],
+        )
+    )
 
     if info_only:
         console.print(f"  [{theme['dim']}]URL:[/{theme['dim']}] {result.m3u8_url}")
@@ -1061,24 +1158,29 @@ def _resolve_and_play(
             track_id = range_track_id
         else:
             from .downloads import create as _track_create
-            track_id = _track_create({
-                "title": result.title,
-                "url": result.m3u8_url,
-                "tv_id": show_id,
-                "season": season_num,
-                "episode": ep_num,
-                "quality": quality,
-                "referer": result.referer,
-            })
+
+            track_id = _track_create(
+                {
+                    "title": result.title,
+                    "url": result.m3u8_url,
+                    "tv_id": show_id,
+                    "season": season_num,
+                    "episode": ep_num,
+                    "quality": quality,
+                    "referer": result.referer,
+                }
+            )
         try:
             download_video(result.m3u8_url, title=result.title, referer=result.referer, track_id=track_id)
         except PlayerNotFoundError:
             _print_error(f"yt-dlp not found. Install it with: {ytdlp_install_hint()}")
             from .downloads import remove as _track_remove
+
             _track_remove(track_id)
         except PlayerLaunchError as e:
             _print_error(str(e))
             from .downloads import update as _track_update
+
             _track_update(track_id, status="error")
         except KeyboardInterrupt:
             raise
@@ -1088,8 +1190,12 @@ def _resolve_and_play(
     try:
         console.print(f"  [{theme['info']}]Opening in {player_choice.upper()}...[/{theme['info']}]")
         return play(
-            result.m3u8_url, title=result.title, player=player_choice,
-            season=season_num, episode=ep_num, referer=result.referer,
+            result.m3u8_url,
+            title=result.title,
+            player=player_choice,
+            season=season_num,
+            episode=ep_num,
+            referer=result.referer,
             subtitle_url=result.subtitle_url,
         )
     except PlayerNotFoundError as e:
@@ -1125,8 +1231,15 @@ def _play_movie(show, scraper, player, quality, info_only, download=False):
         # Pass the raw --scraper flag down so the fallback chain runs when no
         # explicit scraper was requested (same as the TV flow).
         proc = _resolve_and_play(
-            movie_show, None, None, f"{show_name}", scraper,
-            player, quality, info_only, download,
+            movie_show,
+            None,
+            None,
+            f"{show_name}",
+            scraper,
+            player,
+            quality,
+            info_only,
+            download,
         )
 
         if proc is None or info_only or download:
@@ -1202,22 +1315,25 @@ def cli(ctx, setup):
     if ctx.invoked_subcommand is None:
         if not get_tmdb_api_key():
             console.clear()
-            console.print(Panel.fit(
-                "[bold orange1]Welcome to Cinnamon![/bold orange1]",
-                border_style="bright_yellow",
-            ))
+            console.print(
+                Panel.fit(
+                    "[bold orange1]Welcome to Cinnamon![/bold orange1]",
+                    border_style="bright_yellow",
+                )
+            )
             console.print()
             console.print("  [dim]Search & watch will use an experimental proxy (no key needed).[/dim]")
             console.print(
-                "  [dim]Optional: set a TMDB key later with "
-                "[cyan]cinnamon config set-api-key <key>[/cyan].[/dim]"
+                "  [dim]Optional: set a TMDB key later with [cyan]cinnamon config set-api-key <key>[/cyan].[/dim]"
             )
         theme = get_theme()
         console.clear()
-        console.print(Panel.fit(
-            f"[bold {theme['accent']}]Cinna[/bold {theme['accent']}][bold]mon[/bold]  [dim]v{__version__}[/dim]",
-            border_style=theme["panel"],
-        ))
+        console.print(
+            Panel.fit(
+                f"[bold {theme['accent']}]Cinna[/bold {theme['accent']}][bold]mon[/bold]  [dim]v{__version__}[/dim]",
+                border_style=theme["panel"],
+            )
+        )
         console.print()
         query = _prompt(f"[bold]Search for a[/bold] [{theme['info']}]show or movie[/{theme['info']}]")
         if query and query.strip():
@@ -1243,10 +1359,12 @@ def _setup_wizard():
     theme = get_theme()
 
     console.clear()
-    console.print(Panel.fit(
-        "[bold]⚙ Cinnamon Setup[/bold]",
-        border_style=theme["panel"],
-    ))
+    console.print(
+        Panel.fit(
+            "[bold]⚙ Cinnamon Setup[/bold]",
+            border_style=theme["panel"],
+        )
+    )
     console.print()
 
     # --- TMDB API Key ---
@@ -1296,7 +1414,8 @@ def _setup_wizard():
                 questionary.Choice(
                     title=_theme_preview(name),
                     value=name,
-                ) for name in theme_names
+                )
+                for name in theme_names
             ],
             default=cfg.get("theme", "cinnamon"),
         )
@@ -1309,10 +1428,12 @@ def _setup_wizard():
     theme = get_theme()
 
     console.clear()
-    console.print(Panel.fit(
-        f"[{theme['success']}]✓ Setup complete![/]",
-        border_style=theme["panel"],
-    ))
+    console.print(
+        Panel.fit(
+            f"[{theme['success']}]✓ Setup complete![/]",
+            border_style=theme["panel"],
+        )
+    )
     console.print(f"  [{theme['info']}]cinnamon[/]  –  quick search")
     console.print(f"  [{theme['info']}]cinnamon <show>[/]  –  search & play")
     console.print(f"  [{theme['info']}]cinnamon watch[/]  –  browse episodes")
@@ -1372,8 +1493,11 @@ def _theme_preview(name):
 @cli.command()
 @click.argument("query", nargs=-1, required=False)
 @click.option(
-    "-t", "--type", "media_type",
-    type=click.Choice(["tv", "movie"]), default=None,
+    "-t",
+    "--type",
+    "media_type",
+    type=click.Choice(["tv", "movie"]),
+    default=None,
     help="tv or movie (defaults to both)",
 )
 @click.option("-s", "--season", type=int, help="Season number")
@@ -1419,8 +1543,11 @@ def search(query, media_type, season, ep_str, scraper, player, quality, download
 @click.option("--query", help="Search query (omit for interactive)")
 @click.option("--id", "tmdb_id", type=int, help="TMDB show/movie ID")
 @click.option(
-    "-t", "--type", "media_type",
-    type=click.Choice(["tv", "movie"]), default=None,
+    "-t",
+    "--type",
+    "media_type",
+    type=click.Choice(["tv", "movie"]),
+    default=None,
     help="tv or movie (defaults to both)",
 )
 @click.option("-s", "--season", type=int, help="Season number")
@@ -1457,13 +1584,27 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
         show = {"name": name, "id": tmdb_id}
         if season is not None and ep_start is not None:
             _play_with_menu(
-                show, season, ep_start, ep_end, f"E{ep_start}",
-                scraper, player, quality, info_only, download,
+                show,
+                season,
+                ep_start,
+                ep_end,
+                f"E{ep_start}",
+                scraper,
+                player,
+                quality,
+                info_only,
+                download,
             )
         else:
             _interactive_episode_picker(
-                _get_tmdb(), show, scraper, player, quality, info_only,
-                ep_start=ep_start, ep_end=ep_end,
+                _get_tmdb(),
+                show,
+                scraper,
+                player,
+                quality,
+                info_only,
+                ep_start=ep_start,
+                ep_end=ep_end,
             )
         return
 
@@ -1525,13 +1666,27 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
                 _print_info("Detected anime — using [bold]anime[/bold] scraper")
             if season is not None and ep_start is not None:
                 _play_with_menu(
-                    show, season, ep_start, ep_end, f"E{ep_start}",
-                    scraper, player, quality, info_only, download,
+                    show,
+                    season,
+                    ep_start,
+                    ep_end,
+                    f"E{ep_start}",
+                    scraper,
+                    player,
+                    quality,
+                    info_only,
+                    download,
                 )
                 return
             outcome = _interactive_episode_picker(
-                tmdb, show, scraper, player, quality, info_only,
-                ep_start=ep_start, ep_end=ep_end,
+                tmdb,
+                show,
+                scraper,
+                player,
+                quality,
+                info_only,
+                ep_start=ep_start,
+                ep_end=ep_end,
             )
             if outcome != _BACK:
                 return
@@ -1559,8 +1714,15 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
 
 
 def _interactive_episode_picker(
-    tmdb, show, scraper, player, quality, info_only,
-    download=False, ep_start=None, ep_end=None,
+    tmdb,
+    show,
+    scraper,
+    player,
+    quality,
+    info_only,
+    download=False,
+    ep_start=None,
+    ep_end=None,
 ):
     """Season -> episode picker. ESC steps back: episode -> season -> _BACK."""
     show_name = show.get("name", "?")
@@ -1574,10 +1736,12 @@ def _interactive_episode_picker(
     theme = get_theme()
     while True:
         console.clear()
-        console.print(Panel(
-            f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]",
-            border_style=theme["border"],
-        ))
+        console.print(
+            Panel(
+                f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]",
+                border_style=theme["border"],
+            )
+        )
         if total == 1:
             season_num = 1
             console.print("  [dim]Only one season — using Season 1[/dim]")
@@ -1585,7 +1749,8 @@ def _interactive_episode_picker(
             try:
                 season_choices = [questionary.Choice(title=f"Season {i}", value=i) for i in range(1, total + 1)]
                 season_chosen = _select(
-                    "Select a season:", choices=season_choices,
+                    "Select a season:",
+                    choices=season_choices,
                     instruction="(Use arrow keys, Esc: back)",
                 )
                 if season_chosen == _BACK:
@@ -1614,6 +1779,7 @@ def _interactive_episode_picker(
 
         if ep_start is None:
             from .history import get_history as _get_history
+
             entries = _get_history(show_name)
             if entries:
                 last = entries[0]
@@ -1625,11 +1791,15 @@ def _interactive_episode_picker(
                     ):
                         resume_ep = last["episode"]
                     try:
-                        answer = Prompt.ask(
-                            f"  Resume from [bold]E{resume_ep:02d}[/bold]? [dim](y/n)[/dim]",
-                            default="y",
-                            show_default=False,
-                        ).strip().lower()
+                        answer = (
+                            Prompt.ask(
+                                f"  Resume from [bold]E{resume_ep:02d}[/bold]? [dim](y/n)[/dim]",
+                                default="y",
+                                show_default=False,
+                            )
+                            .strip()
+                            .lower()
+                        )
                         resume = answer in ("", "y", "yes")
                     except (EOFError, KeyboardInterrupt):
                         resume = True
@@ -1666,10 +1836,7 @@ def _interactive_episode_picker(
                 ep_choices.append(questionary.Choice(title=label, value=ep))
 
             # Add a search/filter option at the top
-            search_choice = questionary.Choice(
-                title="[Search episodes by number/title...]",
-                value="__search__"
-            )
+            search_choice = questionary.Choice(title="[Search episodes by number/title...]", value="__search__")
             ep_choices.insert(0, search_choice)
 
             while True:
@@ -1688,7 +1855,7 @@ def _interactive_episode_picker(
                     if search_term:
                         filtered = _filter_episodes(episodes, search_term)
                         if not filtered:
-                            console.print(f"  [dim]No episodes match \"{search_term}\"[/dim]")
+                            console.print(f'  [dim]No episodes match "{search_term}"[/dim]')
                             continue
                         # Rebuild choices with filtered episodes
                         ep_choices = []
@@ -1828,8 +1995,17 @@ def resume():
         translation = d.get("translation") or None
         _track_update(track_id, status="queued")
         _play_with_menu(
-            show_dict, season or 1, ep_start, ep_end, "", scraper, None,
-            quality, False, True, translation=translation,
+            show_dict,
+            season or 1,
+            ep_start,
+            ep_end,
+            "",
+            scraper,
+            None,
+            quality,
+            False,
+            True,
+            translation=translation,
         )
         return
 
@@ -1887,6 +2063,7 @@ def download_list():
         ep_label = f"S{season}E{ep}" if season and ep else str(ep)
         ts = d.get("timestamp", 0)
         import datetime
+
         date_label = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""
         table.add_row(
             d.get("id", "?"),
@@ -1958,12 +2135,14 @@ def config_set_api_key(api_key):
 def config_show_api_key():
     """Show the active TMDB API key (env var or saved config) and its source."""
     import os
+
     env_key = os.getenv("TMDB_API_KEY")
     if env_key:
         console.print("  Source: [cyan]TMDB_API_KEY[/cyan] env var")
         console.print(f"  Key: [bold]{env_key}[/bold]")
         return
     from .config import get_tmdb_api_key
+
     key = get_tmdb_api_key()
     if key:
         console.print("  Source: [yellow]config.json[/yellow]")
@@ -2016,7 +2195,7 @@ def config_history_toggle(state):
     """Enable or disable watch history tracking."""
     cfg = load_config()
     if state:
-        cfg["history_enabled"] = (state == "on")
+        cfg["history_enabled"] = state == "on"
     else:
         cfg["history_enabled"] = not cfg.get("history_enabled", True)
     save_config(cfg)
@@ -2116,7 +2295,7 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
             narrowed = narrowed[:-1]
             results = search_anime(" ".join(narrowed))
         if not results:
-            _print_info(f"No anime found for \"{query_str}\".")
+            _print_info(f'No anime found for "{query_str}".')
             return
 
     def _title(m):
@@ -2125,11 +2304,13 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
             or m.get("title", {}).get("romaji")
             or m.get("title", {}).get("native", "?")
         )
+
     def _year(m):
         sd = m.get("startDate") or {}
         return str(sd.get("year", "")) if sd.get("year") else ""
 
     ql = query_str.lower().strip()
+
     def _relevance(m):
         t = _title(m).lower()
         if t == ql:
@@ -2166,6 +2347,7 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
 
             from .scrapers.anikoto import _anikoto_episodes, _find_show_anikoto, _find_show_anikoto_multi
             from .scrapers.anime import _anidb_episodes, _find_show
+
             session = _req.Session()
             session.headers.update({"User-Agent": "Mozilla/5.0"})
             anidb_id = _find_show(session, show_name)
@@ -2190,9 +2372,9 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                 elif prefer_dub and "dub" in tt_keys:
                     tt = "dub"
                 elif "sub" in tt_keys and len(tt_keys) > 1:
-                    tt = _select("Translation:", choices=[
-                        questionary.Choice(title=k, value=k) for k in tt_keys
-                    ], default="sub")
+                    tt = _select(
+                        "Translation:", choices=[questionary.Choice(title=k, value=k) for k in tt_keys], default="sub"
+                    )
                     if tt == _BACK or tt is None:
                         return
                 else:
@@ -2201,16 +2383,31 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
 
             movie_scraper = "anime" if anidb_id else "anikoto"
             proc = _resolve_and_play(
-                show_dict, None, 1, show_name, movie_scraper, player, quality,
-                info_only, download, translation=tt,
+                show_dict,
+                None,
+                1,
+                show_name,
+                movie_scraper,
+                player,
+                quality,
+                info_only,
+                download,
+                translation=tt,
             )
             if proc is None and not info_only and not download:
                 tmdb_id = _anime_movie_tmdb_id(show_name, year=(show.get("startDate") or {}).get("year"))
                 if tmdb_id:
                     _print_info("anidb has no direct stream — using [bold]webstream[/bold] for the movie.")
                     proc = _resolve_and_play(
-                        {"name": show_name, "id": tmdb_id}, None, None, show_name,
-                        "webstream", player, quality, info_only, download,
+                        {"name": show_name, "id": tmdb_id},
+                        None,
+                        None,
+                        show_name,
+                        "webstream",
+                        player,
+                        quality,
+                        info_only,
+                        download,
                     )
             if proc is not None and not info_only and not download:
                 try:
@@ -2220,6 +2417,7 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
             return
 
         from .history import get_history as _get_history
+
         if not ep_str:
             entries = _get_history(show_name)
             if entries:
@@ -2227,11 +2425,15 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                 if last.get("episode"):
                     resume_ep = last["episode"] + 1
                     try:
-                        answer = Prompt.ask(
-                            f"  Resume from [bold]S{last.get('season', 1)}E{resume_ep}[/bold]? [dim](y/n)[/dim]",
-                            default="y",
-                            show_default=False,
-                        ).strip().lower()
+                        answer = (
+                            Prompt.ask(
+                                f"  Resume from [bold]S{last.get('season', 1)}E{resume_ep}[/bold]? [dim](y/n)[/dim]",
+                                default="y",
+                                show_default=False,
+                            )
+                            .strip()
+                            .lower()
+                        )
                         resume = answer in ("", "y", "yes")
                     except (EOFError, KeyboardInterrupt):
                         resume = True
@@ -2260,7 +2462,7 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                     episodes_detail = _anikoto_episodes(session, anikoto_id)
 
             if not anidb_id and not anikoto_id:
-                _print_error(f"No match for \"{show_name}\" on anidb or anikoto.")
+                _print_error(f'No match for "{show_name}" on anidb or anikoto.')
                 return
             if not episodes_detail:
                 _print_error("No episode data from the anime source.")
@@ -2271,9 +2473,18 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                 prefer_sub = prefer_dub = False
             translation = "sub" if prefer_sub else ("dub" if prefer_dub else None)
             outcome = _run_anime_flow(
-                show_name, episodes_detail, season, ep_str, player, quality, info_only,
-                download, translation=translation, anidb_id=anidb_id,
-                anilist_id=show.get("id"), anikoto_id=anikoto_id,
+                show_name,
+                episodes_detail,
+                season,
+                ep_str,
+                player,
+                quality,
+                info_only,
+                download,
+                translation=translation,
+                anidb_id=anidb_id,
+                anilist_id=show.get("id"),
+                anikoto_id=anikoto_id,
             )
             if outcome != _BACK:
                 return
@@ -2351,6 +2562,7 @@ def _normalize_movie_title(name):
     e.g. "A Silent Voice: The Movie" -> "A Silent Voice". vixsrc indexes the
     base title, not the renamed TMDB entry."""
     import re
+
     n = (name or "").strip()
     n = re.sub(r"\s*:\s*the\s+movie$", "", n, flags=re.I)
     n = re.sub(r"\s*:\s*the\s+motion\s+picture$", "", n, flags=re.I)
@@ -2362,6 +2574,7 @@ def _normalize_movie_title(name):
 def _format_airing_time(airing_at):
     """Format a future Unix timestamp into a human-readable relative time string."""
     import time as _time
+
     now = int(_time.time())
     diff = airing_at - now
     if diff <= 0:
@@ -2376,6 +2589,7 @@ def _format_airing_time(airing_at):
         days = diff // 86400
         return f"in {days}d"
     import datetime as _dt
+
     dt = _dt.datetime.fromtimestamp(airing_at, tz=_dt.timezone.utc)
     return dt.strftime("on %b %d")
 
@@ -2383,13 +2597,25 @@ def _format_airing_time(airing_at):
 def _format_airing_date(timestamp):
     """Format a past Unix timestamp as an aired-date string."""
     import datetime as _dt
+
     dt = _dt.datetime.fromtimestamp(timestamp, tz=_dt.timezone.utc)
     return dt.strftime("on %b %d")
 
 
-def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
-                    player=None, quality=None, info_only=False, download=False,
-                    translation=None, anidb_id=None, anilist_id=None, anikoto_id=None):
+def _run_anime_flow(
+    show_name,
+    episodes_detail,
+    season=None,
+    ep_str=None,
+    player=None,
+    quality=None,
+    info_only=False,
+    download=False,
+    translation=None,
+    anidb_id=None,
+    anilist_id=None,
+    anikoto_id=None,
+):
     """Drive the episode picker from the anime source's *available* episodes
     (not TMDB's full list), so we never offer an episode the source doesn't
     have. anidb is the primary source; anikoto (anikoto_id) is the fallback.
@@ -2416,6 +2642,7 @@ def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
     if anilist_id:
         try:
             from .anilist import get_media_airing
+
             airing_schedule = get_media_airing(anilist_id)
         except Exception:
             airing_schedule = []
@@ -2423,16 +2650,20 @@ def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
     theme = get_theme()
     while True:  # season level
         console.clear()
-        console.print(Panel(
-            f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]",
-            border_style=theme["border"],
-        ))
+        console.print(
+            Panel(
+                f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]",
+                border_style=theme["border"],
+            )
+        )
         if season is None:
             season_keys = sorted(parsed.keys())
             if len(season_keys) > 1:
-                season_chosen = _select("Select a season:", choices=[
-                    questionary.Choice(title=f"Season {s}", value=s) for s in season_keys
-                ], instruction="(Use arrow keys, Esc: back)")
+                season_chosen = _select(
+                    "Select a season:",
+                    choices=[questionary.Choice(title=f"Season {s}", value=s) for s in season_keys],
+                    instruction="(Use arrow keys, Esc: back)",
+                )
                 if season_chosen == _BACK:
                     return _BACK
                 if season_chosen is None:
@@ -2456,17 +2687,22 @@ def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
         revisiting = False
         while True:  # translation level
             console.clear()
-            console.print(Panel(
-            f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]",
-            border_style=theme["border"],
-        ))
+            console.print(
+                Panel(
+                    f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]",
+                    border_style=theme["border"],
+                )
+            )
             if not revisiting and arg_translation and arg_translation in tt_keys:
                 tt = arg_translation
             elif "sub" in tt_keys and len(tt_keys) > 1:
                 default_tt = arg_translation if arg_translation in tt_keys else "sub"
-                tt_chosen = _select("Translation:", choices=[
-                    questionary.Choice(title=k, value=k) for k in tt_keys
-                ], default=default_tt, instruction="(Use arrow keys, Esc: back)")
+                tt_chosen = _select(
+                    "Translation:",
+                    choices=[questionary.Choice(title=k, value=k) for k in tt_keys],
+                    default=default_tt,
+                    instruction="(Use arrow keys, Esc: back)",
+                )
                 if tt_chosen == _BACK:
                     if season_fixed or len(parsed) <= 1:
                         return _BACK  # nothing above — out to the show picker
@@ -2531,19 +2767,24 @@ def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
                                 label = f"Airs {time_str}"
                             else:
                                 label = f"Aired {_format_airing_date(airing_at)} — coming soon"
-                            ep_choices.append(questionary.Choice(
-                                title=ep_label,
-                                value=e,
-                                disabled=label,
-                            ))
+                            ep_choices.append(
+                                questionary.Choice(
+                                    title=ep_label,
+                                    value=e,
+                                    disabled=label,
+                                )
+                            )
                         else:
-                            ep_choices.append(questionary.Choice(
-                                title=f"Episode {e}",
-                                value=e,
-                                disabled="Not yet aired",
-                            ))
+                            ep_choices.append(
+                                questionary.Choice(
+                                    title=f"Episode {e}",
+                                    value=e,
+                                    disabled="Not yet aired",
+                                )
+                            )
                     ep_chosen = _select(
-                        "Select an episode:", choices=ep_choices,
+                        "Select an episode:",
+                        choices=ep_choices,
                         instruction="(Use arrow keys, Esc: back)",
                     )
                     if ep_chosen == _BACK:
@@ -2569,8 +2810,17 @@ def _run_anime_flow(show_name, episodes_detail, season=None, ep_str=None,
                 show_dict["anikoto_id"] = anikoto_id
             ep_name = f"S{season:02d}E{ep_start:02d}"
             _play_with_menu(
-                show_dict, season, ep_start, ep_end, ep_name, scraper, player,
-                quality, info_only, download, translation=tt,
+                show_dict,
+                season,
+                ep_start,
+                ep_end,
+                ep_name,
+                scraper,
+                player,
+                quality,
+                info_only,
+                download,
+                translation=tt,
             )
             return None
 
@@ -2600,8 +2850,10 @@ def update():
     try:
         proc = subprocess.Popen(
             [sys.executable, "-m", "pip", "install", "--upgrade", target],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
         )
         for line in proc.stdout:
             console.print(f"  {line.rstrip()}")
@@ -2615,6 +2867,7 @@ def update():
                 import importlib
 
                 import cinnamon as _pkg
+
                 importlib.reload(_pkg)
                 new_version = _pkg.__version__
             except Exception:
@@ -2687,8 +2940,7 @@ def schedule_anime(days):
 
     theme = get_theme()
     heading = (
-        f"[bold {theme['accent']}]Anime Schedule — next {days} day"
-        f"{'s' if days != 1 else ''}[/bold {theme['accent']}]"
+        f"[bold {theme['accent']}]Anime Schedule — next {days} day{'s' if days != 1 else ''}[/bold {theme['accent']}]"
     )
     console.print(Panel(heading, border_style=theme["border"]))
 
@@ -2712,7 +2964,7 @@ def schedule_anime(days):
         for e in entries:
             dt = datetime.datetime.fromtimestamp(e["airing_at"])
             time_label = dt.strftime("%I:%M %p")
-            title = (e.get("title_english") or e.get("title_romaji") or "?")
+            title = e.get("title_english") or e.get("title_romaji") or "?"
             if len(title) > 55:
                 title = title[:52] + "..."
             ep = e.get("episode")
@@ -2749,10 +3001,12 @@ def _schedule_impl():
         return
 
     theme = get_theme()
-    console.print(Panel(
-        f"[bold {theme['accent']}]Trending This Week[/bold {theme['accent']}]",
-        border_style=theme["border"],
-    ))
+    console.print(
+        Panel(
+            f"[bold {theme['accent']}]Trending This Week[/bold {theme['accent']}]",
+            border_style=theme["border"],
+        )
+    )
 
     table = Table(border_style="dim")
     table.add_column("Title")
@@ -2765,19 +3019,23 @@ def _schedule_impl():
 
     rows = []
     for item in tv_data.get("results", []):
-        rows.append({
-            "title": item.get("name", "?"),
-            "date": item.get("first_air_date", ""),
-            "type": "TV",
-            "rating": item.get("vote_average", 0),
-        })
+        rows.append(
+            {
+                "title": item.get("name", "?"),
+                "date": item.get("first_air_date", ""),
+                "type": "TV",
+                "rating": item.get("vote_average", 0),
+            }
+        )
     for item in movie_data.get("results", []):
-        rows.append({
-            "title": item.get("title", "?"),
-            "date": item.get("release_date", ""),
-            "type": "Movie",
-            "rating": item.get("vote_average", 0),
-        })
+        rows.append(
+            {
+                "title": item.get("title", "?"),
+                "date": item.get("release_date", ""),
+                "type": "Movie",
+                "rating": item.get("vote_average", 0),
+            }
+        )
 
     rows.sort(key=lambda r: r["rating"], reverse=True)
 
@@ -2835,19 +3093,22 @@ def history_list(query):
                     entries = get_history(matched)
             if not entries:
                 from .anilist import search_anime
+
                 anilist_results = search_anime(q)
                 if anilist_results:
+
                     def _title(m):
                         return (
                             m.get("title", {}).get("english")
                             or m.get("title", {}).get("romaji")
                             or m.get("title", {}).get("native", "?")
                         )
+
                     matched = _title(anilist_results[0])
                     if matched:
                         entries = get_history(matched)
             if not entries:
-                _print_info(f"No history found for \"{q}\".")
+                _print_info(f'No history found for "{q}".')
                 return
 
         table = Table(border_style="dim")
@@ -2855,6 +3116,7 @@ def history_list(query):
         table.add_column("Episode", style="green")
         table.add_column("Date", style="yellow")
         import datetime
+
         for i, e in enumerate(entries, 1):
             ts = e.get("timestamp", 0)
             date_label = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""
@@ -2871,11 +3133,15 @@ def history_list(query):
         last = entries[0]
         resume_ep = (last.get("episode") or 0) + 1
         try:
-            answer = Prompt.ask(
-                f"  Continue from [bold]S{last.get('season', 1)}E{resume_ep}[/bold]? [dim](y/n)[/dim]",
-                default="y",
-                show_default=False,
-            ).strip().lower()
+            answer = (
+                Prompt.ask(
+                    f"  Continue from [bold]S{last.get('season', 1)}E{resume_ep}[/bold]? [dim](y/n)[/dim]",
+                    default="y",
+                    show_default=False,
+                )
+                .strip()
+                .lower()
+            )
             if answer in ("", "y", "yes"):
                 show_name = q
                 show_id = 0
@@ -2915,6 +3181,7 @@ def history_list(query):
     table.add_column("Last watched", style="yellow")
 
     import datetime
+
     for e in entries:
         ts = e.get("timestamp", 0)
         date_label = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""
@@ -2934,6 +3201,7 @@ def history_list(query):
 def history_clear():
     """Clear all watch history."""
     from .history import clear_history
+
     clear_history()
     _print_success("Watch history cleared.")
 
@@ -2945,7 +3213,7 @@ def history_toggle(state):
     """Enable or disable watch history tracking."""
     cfg = load_config()
     if state:
-        cfg["history_enabled"] = (state == "on")
+        cfg["history_enabled"] = state == "on"
     else:
         cfg["history_enabled"] = not cfg.get("history_enabled", True)
     save_config(cfg)

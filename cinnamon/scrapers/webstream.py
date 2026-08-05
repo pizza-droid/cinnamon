@@ -11,7 +11,6 @@ from .base import BaseScraper, ScraperResult
 TIMEOUT = 15
 
 
-
 def _verify_playlist(session, master_url, source):
     """Fetch the master playlist and confirm it is a real HLS playlist.
 
@@ -25,10 +24,6 @@ def _verify_playlist(session, master_url, source):
     if resp.status_code != 200 or not resp.text.lstrip().startswith("#EXTM3U"):
         raise ScraperNoStreamError(source, f"Master playlist unavailable (status {resp.status_code}).")
     return resp
-
-
-
-
 
 
 class WebStreamScraper(BaseScraper):
@@ -144,8 +139,8 @@ class WebStreamScraper(BaseScraper):
         raise ScraperNoStreamError(self.name, f"No HTTP stream found for {show}")
 
 
-
 _QUALITY_RENDITIONS = {"480p": "480p", "720p": "720p", "1080p": "1080p", "best": "", "worst": "worst"}
+
 
 def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None:
     session = requests.Session()
@@ -153,10 +148,14 @@ def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None
 
     api_url = f"https://vixsrc.to/api/tv/{tmdb_id}/{season}/{episode}?lang=en"
     try:
-        embed_resp = session.get(api_url, timeout=TIMEOUT, headers={
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-            "Referer": "https://vixsrc.to",
-        })
+        embed_resp = session.get(
+            api_url,
+            timeout=TIMEOUT,
+            headers={
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+                "Referer": "https://vixsrc.to",
+            },
+        )
     except requests.exceptions.RequestException as e:
         raise ScraperNetworkError("vixsrc", f"API request failed: {e}")
     if embed_resp.status_code != 200:
@@ -169,9 +168,13 @@ def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None
     sep = "&" if "?" in full_embed else "?"
     full_embed += f"{sep}lang=en"
     try:
-        html = session.get(full_embed, timeout=TIMEOUT, headers={
-            "Accept": "text/html,application/xhtml+xml,*/*",
-        }).text
+        html = session.get(
+            full_embed,
+            timeout=TIMEOUT,
+            headers={
+                "Accept": "text/html,application/xhtml+xml,*/*",
+            },
+        ).text
     except requests.exceptions.RequestException as e:
         raise ScraperNetworkError("vixsrc", f"Embed page request failed: {e}")
 
@@ -182,7 +185,7 @@ def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None
         raise ScraperNetworkError("vixsrc", "Could not extract token/playlist from embed page")
 
     sep = "&" if "?" in playlist.group(1) else "?"
-    master_url = f'{playlist.group(1)}{sep}token={token.group(1)}&expires={expires.group(1)}&h=1&lang=en'
+    master_url = f"{playlist.group(1)}{sep}token={token.group(1)}&expires={expires.group(1)}&h=1&lang=en"
 
     master_resp = _verify_playlist(session, master_url, "vixsrc")
     has_subs = "#EXT-X-MEDIA:TYPE=SUBTITLES" in master_resp.text
@@ -192,7 +195,7 @@ def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None
 
     # Parse master playlist and filter by quality
     variants = re.findall(
-        r'#EXT-X-STREAM-INF:.*?RESOLUTION=\d+x(\d+).*?\n(https?://\S+)',
+        r"#EXT-X-STREAM-INF:.*?RESOLUTION=\d+x(\d+).*?\n(https?://\S+)",
         master_resp.text,
     )
     if not variants:
@@ -256,9 +259,13 @@ def _try_vidlink(tmdb_id, season, episode, quality="") -> tuple[str, str | None]
     encoded = _encrypt_vidlink_id(tmdb_id, session)
 
     stream_url = f"https://vidlink.pro/api/b/tv/{encoded}/{season}/{episode}?multiLang=0&audio=eng&subLang=eng"
-    stream_resp = session.get(stream_url, timeout=TIMEOUT, headers={
-        "Referer": "https://vidlink.pro/",
-    })
+    stream_resp = session.get(
+        stream_url,
+        timeout=TIMEOUT,
+        headers={
+            "Referer": "https://vidlink.pro/",
+        },
+    )
     if stream_resp.status_code != 200:
         raise ScraperNetworkError("vidlink", f"Stream API returned {stream_resp.status_code}")
 
@@ -281,10 +288,14 @@ def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, bool] | None:
 
     api_url = f"https://vixsrc.to/api/movie/{tmdb_id}?lang=en"
     try:
-        embed_resp = session.get(api_url, timeout=TIMEOUT, headers={
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-            "Referer": "https://vixsrc.to",
-        })
+        embed_resp = session.get(
+            api_url,
+            timeout=TIMEOUT,
+            headers={
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+                "Referer": "https://vixsrc.to",
+            },
+        )
     except requests.exceptions.RequestException as e:
         raise ScraperNetworkError("vixsrc", f"API request failed: {e}")
     if embed_resp.status_code != 200:
@@ -297,9 +308,13 @@ def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, bool] | None:
     sep = "&" if "?" in full_embed else "?"
     full_embed += f"{sep}lang=en"
     try:
-        html = session.get(full_embed, timeout=TIMEOUT, headers={
-            "Accept": "text/html,application/xhtml+xml,*/*",
-        }).text
+        html = session.get(
+            full_embed,
+            timeout=TIMEOUT,
+            headers={
+                "Accept": "text/html,application/xhtml+xml,*/*",
+            },
+        ).text
     except requests.exceptions.RequestException as e:
         raise ScraperNetworkError("vixsrc", f"Embed page request failed: {e}")
 
@@ -310,7 +325,7 @@ def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, bool] | None:
         raise ScraperNetworkError("vixsrc", "Could not extract token/playlist from embed page")
 
     sep = "&" if "?" in playlist.group(1) else "?"
-    master_url = f'{playlist.group(1)}{sep}token={token.group(1)}&expires={expires.group(1)}&h=1&lang=en'
+    master_url = f"{playlist.group(1)}{sep}token={token.group(1)}&expires={expires.group(1)}&h=1&lang=en"
 
     master_resp = _verify_playlist(session, master_url, "vixsrc")
     has_subs = "#EXT-X-MEDIA:TYPE=SUBTITLES" in master_resp.text
@@ -319,7 +334,7 @@ def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, bool] | None:
         return (master_url, has_subs)
 
     variants = re.findall(
-        r'#EXT-X-STREAM-INF:.*?RESOLUTION=\d+x(\d+).*?\n(https?://\S+)',
+        r"#EXT-X-STREAM-INF:.*?RESOLUTION=\d+x(\d+).*?\n(https?://\S+)",
         master_resp.text,
     )
     if not variants:
@@ -365,9 +380,13 @@ def _try_vidlink_movie(tmdb_id, quality="") -> tuple[str, str | None] | None:
     encoded = _encrypt_vidlink_id(tmdb_id, session)
 
     stream_url = f"https://vidlink.pro/api/b/movie/{encoded}?multiLang=0&audio=eng&subLang=eng"
-    stream_resp = session.get(stream_url, timeout=TIMEOUT, headers={
-        "Referer": "https://vidlink.pro/",
-    })
+    stream_resp = session.get(
+        stream_url,
+        timeout=TIMEOUT,
+        headers={
+            "Referer": "https://vidlink.pro/",
+        },
+    )
     if stream_resp.status_code != 200:
         raise ScraperNetworkError("vidlink", f"Stream API returned {stream_resp.status_code}")
 

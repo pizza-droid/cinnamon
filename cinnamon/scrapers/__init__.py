@@ -13,8 +13,13 @@ from .pressplayz import PressPlayzScraper
 from .webstream import WebStreamScraper
 
 _BUILTIN_SCRAPERS = [
-    WebStreamScraper, AnimeScraper, AnikotoScraper, DuloScraper,
-    NovaScraper, PressPlayzScraper, CornClickScraper,
+    WebStreamScraper,
+    AnimeScraper,
+    AnikotoScraper,
+    DuloScraper,
+    NovaScraper,
+    PressPlayzScraper,
+    CornClickScraper,
 ]
 
 
@@ -31,11 +36,7 @@ def _discover_user_scrapers(scrapers_dir):
                 try:
                     mod = importlib.import_module(mod_name)
                     for name, obj in inspect.getmembers(mod, inspect.isclass):
-                        if (
-                            issubclass(obj, BaseScraper)
-                            and obj is not BaseScraper
-                            and obj not in _BUILTIN_SCRAPERS
-                        ):
+                        if issubclass(obj, BaseScraper) and obj is not BaseScraper and obj not in _BUILTIN_SCRAPERS:
                             discovered.append(obj)
                 except Exception:
                     pass
@@ -73,7 +74,4 @@ def get_scraper(name):
 
 
 def list_scrapers():
-    return [
-        {"name": cls.name, "description": cls.description}
-        for cls in _get_all_scraper_classes()
-    ]
+    return [{"name": cls.name, "description": cls.description} for cls in _get_all_scraper_classes()]

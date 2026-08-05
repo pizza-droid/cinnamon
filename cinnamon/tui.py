@@ -467,9 +467,7 @@ class EpisodeScreen(Screen):
             except Exception as e:
                 return f"Error: {e}"
 
-        self.app.push_screen(
-            PlaybackScreen(self.show_name, self.current_season, ep_num, ep_name, resolve_then_play)
-        )
+        self.app.push_screen(PlaybackScreen(self.show_name, self.current_season, ep_num, ep_name, resolve_then_play))
 
 
 # ---------------------------------------------------------------------------

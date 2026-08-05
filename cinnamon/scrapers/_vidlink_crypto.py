@@ -12,6 +12,7 @@ This lets us mint vidlink's encrypted media-id token locally instead of
 depending on the community enc-dec.app endpoint, which is rate-limited /
 occasionally unreachable.
 """
+
 import base64
 import struct
 import time
@@ -36,22 +37,38 @@ def _salsa20_core(state, add_back=True):
         return ((a << b) | (a >> (32 - b))) & 0xFFFFFFFF
 
     for _ in range(10):
-        x[4]  ^= R(x[0]  + x[12], 7);  x[8]  ^= R(x[4]  + x[0], 9)
-        x[12] ^= R(x[8]  + x[4], 13);  x[0]  ^= R(x[12] + x[8], 18)
-        x[9]  ^= R(x[5]  + x[1], 7);   x[13] ^= R(x[9]  + x[5], 9)
-        x[1]  ^= R(x[13] + x[9], 13);  x[5]  ^= R(x[1]  + x[13], 18)
-        x[14] ^= R(x[10] + x[6], 7);   x[2]  ^= R(x[14] + x[10], 9)
-        x[6]  ^= R(x[2]  + x[14], 13); x[10] ^= R(x[6]  + x[2], 18)
-        x[3]  ^= R(x[15] + x[11], 7);  x[7]  ^= R(x[3]  + x[15], 9)
-        x[11] ^= R(x[7]  + x[3], 13);  x[15] ^= R(x[11] + x[7], 18)
-        x[1]  ^= R(x[0]  + x[3], 7);   x[2]  ^= R(x[1]  + x[0], 9)
-        x[3]  ^= R(x[2]  + x[1], 13);  x[0]  ^= R(x[3]  + x[2], 18)
-        x[6]  ^= R(x[5]  + x[4], 7);   x[7]  ^= R(x[6]  + x[5], 9)
-        x[4]  ^= R(x[7]  + x[6], 13);  x[5]  ^= R(x[4]  + x[7], 18)
-        x[11] ^= R(x[10] + x[9], 7);   x[8]  ^= R(x[11] + x[10], 9)
-        x[9]  ^= R(x[8]  + x[11], 13); x[10] ^= R(x[9]  + x[8], 18)
-        x[12] ^= R(x[15] + x[14], 7);  x[13] ^= R(x[12] + x[15], 9)
-        x[14] ^= R(x[13] + x[12], 13); x[15] ^= R(x[14] + x[13], 18)
+        x[4] ^= R(x[0] + x[12], 7)
+        x[8] ^= R(x[4] + x[0], 9)
+        x[12] ^= R(x[8] + x[4], 13)
+        x[0] ^= R(x[12] + x[8], 18)
+        x[9] ^= R(x[5] + x[1], 7)
+        x[13] ^= R(x[9] + x[5], 9)
+        x[1] ^= R(x[13] + x[9], 13)
+        x[5] ^= R(x[1] + x[13], 18)
+        x[14] ^= R(x[10] + x[6], 7)
+        x[2] ^= R(x[14] + x[10], 9)
+        x[6] ^= R(x[2] + x[14], 13)
+        x[10] ^= R(x[6] + x[2], 18)
+        x[3] ^= R(x[15] + x[11], 7)
+        x[7] ^= R(x[3] + x[15], 9)
+        x[11] ^= R(x[7] + x[3], 13)
+        x[15] ^= R(x[11] + x[7], 18)
+        x[1] ^= R(x[0] + x[3], 7)
+        x[2] ^= R(x[1] + x[0], 9)
+        x[3] ^= R(x[2] + x[1], 13)
+        x[0] ^= R(x[3] + x[2], 18)
+        x[6] ^= R(x[5] + x[4], 7)
+        x[7] ^= R(x[6] + x[5], 9)
+        x[4] ^= R(x[7] + x[6], 13)
+        x[5] ^= R(x[4] + x[7], 18)
+        x[11] ^= R(x[10] + x[9], 7)
+        x[8] ^= R(x[11] + x[10], 9)
+        x[9] ^= R(x[8] + x[11], 13)
+        x[10] ^= R(x[9] + x[8], 18)
+        x[12] ^= R(x[15] + x[14], 7)
+        x[13] ^= R(x[12] + x[15], 9)
+        x[14] ^= R(x[13] + x[12], 13)
+        x[15] ^= R(x[14] + x[13], 18)
 
     if add_back:
         out = struct.pack("<16I", *((x[i] + original[i]) & 0xFFFFFFFF for i in range(16)))
@@ -66,10 +83,9 @@ def _salsa20_block(key, nonce8, counter):
     in_bytes = nonce8 + struct.pack("<Q", counter)
     i = struct.unpack("<4I", in_bytes)
     k = struct.unpack("<8I", key)
-    state = struct.pack("<16I",
-                        c[0], k[0], k[1], k[2], k[3], c[1],
-                        i[0], i[1], i[2], i[3], c[2],
-                        k[4], k[5], k[6], k[7], c[3])
+    state = struct.pack(
+        "<16I", c[0], k[0], k[1], k[2], k[3], c[1], i[0], i[1], i[2], i[3], c[2], k[4], k[5], k[6], k[7], c[3]
+    )
     return _salsa20_core(state)
 
 
@@ -82,16 +98,15 @@ def _hsalsa20(key, nonce16):
     c = (0x61707865, 0x3320646E, 0x79622D32, 0x6B206574)  # "expand 32-byte k"
     i = struct.unpack("<4I", nonce16)
     k = struct.unpack("<8I", key)
-    state = struct.pack("<16I",
-                        c[0], k[0], k[1], k[2], k[3], c[1],
-                        i[0], i[1], i[2], i[3], c[2],
-                        k[4], k[5], k[6], k[7], c[3])
+    state = struct.pack(
+        "<16I", c[0], k[0], k[1], k[2], k[3], c[1], i[0], i[1], i[2], i[3], c[2], k[4], k[5], k[6], k[7], c[3]
+    )
     x = struct.unpack("<16I", _salsa20_core(state, add_back=False))
     return struct.pack("<8I", x[0], x[5], x[10], x[15], x[6], x[7], x[8], x[9])
 
 
 def _poly1305_mac(msg, key):
-    p = 2 ** 130 - 5
+    p = 2**130 - 5
     r = int.from_bytes(key[0:16], "little")
     # Clamp r (RFC 8439): clear low 2 bits of bytes 4,8,12 and low 4 bits of
     # bytes 3,7,11,15 (little-endian byte order).
@@ -104,7 +119,7 @@ def _poly1305_mac(msg, key):
     s = int.from_bytes(key[16:32], "little")
     acc = 0
     for i in range(0, len(msg), 16):
-        block = msg[i:i + 16]
+        block = msg[i : i + 16]
         n = int.from_bytes(block + b"\x01", "little")
         acc = (acc + n) % p
         acc = (acc * r) % p
@@ -131,7 +146,7 @@ def _secretbox_seal(key, nonce, msg):
     counter = 1
     while offset < len(msg):
         ks = _salsa20_block(subkey, salsa_nonce, counter)
-        blk = msg[offset:offset + 64]
+        blk = msg[offset : offset + 64]
         ct += bytes(blk[i] ^ ks[i] for i in range(len(blk)))
         offset += 64
         counter += 1
