@@ -1,7 +1,7 @@
+import contextlib
 import re
 import socket
 import time as _time
-import contextlib
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -147,7 +147,10 @@ def _anidb_search(session, query):
     html = resp.text
     results = []
     seen = set()
-    for m in re.finditer(r'<a href="https://anidb\.app/anime/([a-z0-9-]+)" class="anime-card[^"]*" title="([^"]*)"', html):
+    for m in re.finditer(
+        r'<a href="https://anidb\\.app/anime/([a-z0-9-]+)" class="anime-card[^"]*" title="([^"]*)"',
+        html,
+    ):
         slug, title = m.group(1), m.group(2)
         if slug in seen:
             continue
@@ -208,13 +211,13 @@ def _pick_languages(langs):
     burned in), 'eng' the English dub. Other codes (kor, chi, ...) count as
     subtitled unless an English dub exists."""
     by_code = {}
-    for l in langs:
-        code = (l.get("code") or "").lower()
-        by_code.setdefault(code, l)
+    for lang in langs:
+        code = (lang.get("code") or "").lower()
+        by_code.setdefault(code, lang)
     sub = by_code.get("jpn") or by_code.get("ja")
     dub = by_code.get("eng") or by_code.get("en")
     if sub is None:
-        sub = next((l for l in langs if (l.get("code") or "").lower() not in ("eng", "en")), None)
+        sub = next((lang for lang in langs if (lang.get("code") or "").lower() not in ("eng", "en")), None)
     return sub, dub
 
 
@@ -327,7 +330,14 @@ def _find_show(session, name):
 
 def _normalize_quotes(text: str) -> str:
     """Replace fancy/curly quotes with straight ASCII equivalents."""
-    return text.replace("\u2018", "'").replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"').replace("\u2013", "-").replace("\u2014", "--")
+    return (
+        text.replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2013", "-")
+        .replace("\u2014", "--")
+    )
 
 
 def _simplify_query(text: str) -> str:
@@ -350,7 +360,6 @@ class AnimeScraper(BaseScraper):
     def resolve(self, episode_info):
         show_name = episode_info.get("show", "")
         episode = int(float(episode_info.get("episode", 1)))
-        quality = episode_info.get("quality", "")
         translation = episode_info.get("translation", "")
 
         if not show_name:
@@ -389,7 +398,7 @@ class AnimeScraper(BaseScraper):
 
         stream = _anidb_embed_stream(session, chosen["embed_url"])
         if not stream:
-            raise ScraperNoStreamError(self.name, f"Could not extract stream from embed page")
+            raise ScraperNoStreamError(self.name, "Could not extract stream from embed page")
 
         label = "Dub" if translation == "dub" else "Sub"
         return ScraperResult(

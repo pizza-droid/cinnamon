@@ -5,12 +5,12 @@ import requests
 from .config import get_tmdb_api_key
 from .errors import (
     MissingAPIKey,
+    TMDBAPIError,
     TMDBAuthError,
     TMDBConnectionError,
     TMDBError,
-    TMDBRateLimitError,
     TMDBNotFoundError,
-    TMDBAPIError,
+    TMDBRateLimitError,
 )
 
 BASE_URL = "https://api.themoviedb.org/3"

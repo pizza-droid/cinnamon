@@ -1,16 +1,15 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Optional
 
 
 @dataclass
 class ScraperResult:
     title: str
     m3u8_url: str
-    referer: Optional[str] = None
-    user_agent: Optional[str] = None
+    referer: str | None = None
+    user_agent: str | None = None
     headers: dict = field(default_factory=dict)
-    subtitle_url: Optional[str] = None
+    subtitle_url: str | None = None
 
     def __post_init__(self):
         if not self.title:
@@ -31,5 +30,5 @@ class BaseScraper(ABC):
         ...
 
     @abstractmethod
-    def resolve(self, episode_info: dict) -> Optional[ScraperResult]:
+    def resolve(self, episode_info: dict) -> ScraperResult | None:
         ...

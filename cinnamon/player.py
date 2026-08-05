@@ -1,11 +1,11 @@
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import re
 
-from .errors import PlayerNotFoundError, PlayerLaunchError
+from .errors import PlayerLaunchError, PlayerNotFoundError
 
 
 def _in_termux():
@@ -160,7 +160,7 @@ def _termux_ensure_mpv_conf():
         conf_path = os.path.join(conf_dir, "mpv.conf")
         desired = "alang=eng\nslang=eng\nsub-auto=all\n"
         if os.path.isfile(conf_path):
-            with open(conf_path, "r", encoding="utf-8") as f:
+            with open(conf_path, encoding="utf-8") as f:
                 existing = f.read()
             if "slang=eng" in existing and "sub-auto=all" in existing:
                 return
@@ -208,9 +208,9 @@ def _termux_open(url, app, referer=None, user_agent=None):
 def _termux_proxy_url(target_url, referer=None, user_agent=None):
     """Start a local HTTP proxy that forwards to target_url with injected
     headers, and return the local URL to hand to the Android player."""
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
     import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     _PROXY_HEADERS = {}
     if referer:
@@ -270,11 +270,10 @@ def _referer_proxy_url(target_url, referer):
     Referer/Origin on every upstream fetch — so the player only ever talks to
     127.0.0.1 and the real CDN always sees the required headers.
     """
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import base64
     import threading
     import urllib.request
-    from urllib.parse import urlparse, urlunparse, quote
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     headers = {"Referer": referer, "Origin": referer, "User-Agent": DEFAULT_UA}
 
@@ -301,12 +300,16 @@ def _referer_proxy_url(target_url, referer):
                 # Rewrite URI="..." and url="..." attributes inside tags.
                 line = re.sub(
                     r'(URI=")([^"]+)(")',
-                    lambda mm: mm.group(1) + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}" + mm.group(3),
+                    lambda mm: mm.group(1)
+                    + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}"
+                    + mm.group(3),
                     line,
                 )
                 line = re.sub(
                     r'(url=")([^"]+)(")',
-                    lambda mm: mm.group(1) + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}" + mm.group(3),
+                    lambda mm: mm.group(1)
+                    + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}"
+                    + mm.group(3),
                     line,
                 )
                 out.append(line)
@@ -481,7 +484,10 @@ def _launch(player_name, cmd, probe_url=None):
     elif err:
         msg += f": {err[:300]}"
     else:
-        msg += " — the stream could not be loaded (source may be down or blocked). Try another scraper, quality, or title."
+        msg += (
+            " — the stream could not be loaded (source may be down or blocked). "
+            "Try another scraper, quality, or title."
+        )
     raise PlayerLaunchError(player_name, msg)
 
 
@@ -603,7 +609,10 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
                     filled = int(bar_width * pct / 100)
                     bar = "█" * filled + "░" * (bar_width - filled)
                     eta_str = f" ETA {eta}" if eta else ""
-                    print(f"\r  {bar}  {pct:>5.1f}%  {size_val:.1f}{unit}{eta_str}    ", end="", file=sys.stderr, flush=True)
+                    print(
+                        f"\r  {bar}  {pct:>5.1f}%  {size_val:.1f}{unit}{eta_str}    ",
+                        end="", file=sys.stderr, flush=True,
+                    )
                 else:
                     print(f"\r  {line.rstrip():<50}", file=sys.stderr, flush=True)
             elif "ERROR:" in line or "WARNING:" in line:

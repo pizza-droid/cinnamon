@@ -3,15 +3,19 @@ import inspect
 import os
 import sys
 
-from .base import BaseScraper
-from .webstream import WebStreamScraper
-from .anime import AnimeScraper
 from .anikoto import AnikotoScraper
+from .anime import AnimeScraper
+from .base import BaseScraper
+from .cornclick import CornClickScraper
 from .dulo import DuloScraper
 from .nova import NovaScraper
 from .pressplayz import PressPlayzScraper
-from .cornclick import CornClickScraper
-_BUILTIN_SCRAPERS = [WebStreamScraper, AnimeScraper, AnikotoScraper, DuloScraper, NovaScraper, PressPlayzScraper, CornClickScraper]
+from .webstream import WebStreamScraper
+
+_BUILTIN_SCRAPERS = [
+    WebStreamScraper, AnimeScraper, AnikotoScraper, DuloScraper,
+    NovaScraper, PressPlayzScraper, CornClickScraper,
+]
 
 
 def _discover_user_scrapers(scrapers_dir):

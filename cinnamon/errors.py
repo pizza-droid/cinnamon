@@ -1,4 +1,3 @@
-from typing import Optional
 
 
 class CinnamonError(Exception):
@@ -128,7 +127,7 @@ class PlayerError(CinnamonError):
 class PlayerNotFoundError(PlayerError):
     def __init__(self, player="auto"):
         msg = (
-            f"No media player found."
+            "No media player found."
         )
         if player in ("mpv", "auto"):
             msg += "\n  Install mpv: https://mpv.io"

@@ -3,10 +3,10 @@ import time
 import requests
 
 from .errors import (
+    TMDBAPIError,
     TMDBConnectionError,
     TMDBError,
     TMDBNotFoundError,
-    TMDBAPIError,
 )
 
 BASE_URL = "https://api.2embed.cc"

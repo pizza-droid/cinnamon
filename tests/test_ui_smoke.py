@@ -13,12 +13,11 @@ UI does not crash on:
 It also checks the dead `tui` command and the focus style builder.
 """
 
-import io
 import sys
 
-import cinnamon.cli as c
 from click.testing import CliRunner
 
+import cinnamon.cli as c
 
 # --------------------------------------------------------------------------
 # fakes
@@ -214,9 +213,9 @@ def test_anime_flow_multi_season():
 
 def test_anime_flow_anikoto_fallback():
     # anidb has no match -> the anime command falls back to anikoto
-    import cinnamon.scrapers.anime as sa
-    import cinnamon.scrapers.anikoto as sak
     import cinnamon.anilist as al
+    import cinnamon.scrapers.anikoto as sak
+    import cinnamon.scrapers.anime as sa
     sa._find_show = lambda s, n: None
     sa._anidb_episodes = lambda s, aid: {}
     c._find_show_anidb = lambda s, d: None
@@ -294,7 +293,7 @@ def test_anikoto_resolve_all_servers_dead():
 # plain-HTTP scrapers (dulo / nova / pressplayz / cornclick) offline tests
 # --------------------------------------------------------------------------
 
-import json as _json
+import json as _json  # noqa: E402
 
 
 class _Resp:
@@ -383,7 +382,10 @@ def test_dulo_sse_error_event():
     from cinnamon.errors import ScraperNoStreamError
     fake = _FakeSession()
     fake.routes = {
-        "https://dulo.cx/api/source": 'event: error\ndata: {"code":"forbidden_origin","error":"Origin not allowed"}\n\n',
+        "https://dulo.cx/api/source": (
+            'event: error\ndata: {"code":"forbidden_origin",'
+            '"error":"Origin not allowed"}\n\n'
+        ),
     }
     sd.requests.Session = lambda: fake
     try:
@@ -466,8 +468,9 @@ def test_pressplayz_not_encoded():
 
 
 def test_cornclick_resolve_unpacks_proxy():
-    import cinnamon.scrapers.cornclick as sc
     from urllib.parse import quote
+
+    import cinnamon.scrapers.cornclick as sc
     payload = _json.dumps({
         "url": "https://cdn.cc/master.m3u8",
         "headers": {"Referer": "https://nextgencloudfabric.com/", "Origin": "https://nextgencloudfabric.com"},
@@ -560,7 +563,7 @@ def test_q_style_all_themes():
         c.load_config = lambda theme=theme: {**orig(), "theme": theme}
     # just rebuild for each theme via get_theme path is config-driven; smoke only
     try:
-        s = c._q_style()
+        c._q_style()
         print("[ ok ] _q_style (themes)")
     except Exception as e:
         print(f"[FAIL] _q_style themes: {type(e).__name__}: {e}")

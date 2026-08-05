@@ -360,9 +360,9 @@ def main():
         if status != RESOLVED:
             print(f"  {status:9s} {kind:5s} {tmdb_id:7d} {label} "
                   f"({elapsed:.0f}s)")
-            tail_lines = [l for l in tail.splitlines() if l.strip()][-3:]
-            for l in tail_lines:
-                print(f"      | {l.strip()}")
+            tail_lines = [line for line in tail.splitlines() if line.strip()][-3:]
+            for line in tail_lines:
+                print(f"      | {line.strip()}")
     if bad:
         print(f"{len(bad)} failures - inspect the CLI output manually")
         return 1

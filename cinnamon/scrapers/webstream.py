@@ -1,14 +1,13 @@
 import re
 import time as _time
-from typing import Optional, Tuple
 
 import requests
 
 from ..errors import ScraperNetworkError, ScraperNoStreamError, ScraperParseError
-from .base import BaseScraper, ScraperResult
-from ._vidlink_crypto import encrypt_media_id
-
 from ..player import DEFAULT_UA as UA
+from ._vidlink_crypto import encrypt_media_id
+from .base import BaseScraper, ScraperResult
+
 TIMEOUT = 15
 
 
@@ -148,7 +147,7 @@ class WebStreamScraper(BaseScraper):
 
 _QUALITY_RENDITIONS = {"480p": "480p", "720p": "720p", "1080p": "1080p", "best": "", "worst": "worst"}
 
-def _try_vixsrc(tmdb_id, season, episode, quality="") -> Optional[Tuple[str, bool]]:
+def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None:
     session = requests.Session()
     session.headers.update({"User-Agent": UA})
 
@@ -250,7 +249,7 @@ def _vidlink_quality_url(data, quality=""):
     return qualities[res]["url"]
 
 
-def _try_vidlink(tmdb_id, season, episode, quality="") -> Optional[tuple[str, Optional[str]]]:
+def _try_vidlink(tmdb_id, season, episode, quality="") -> tuple[str, str | None] | None:
     session = requests.Session()
     session.headers.update({"User-Agent": UA})
 
@@ -276,7 +275,7 @@ def _try_vidlink(tmdb_id, season, episode, quality="") -> Optional[tuple[str, Op
     return (url, sub_url)
 
 
-def _try_vixsrc_movie(tmdb_id, quality="") -> Optional[Tuple[str, bool]]:
+def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, bool] | None:
     session = requests.Session()
     session.headers.update({"User-Agent": UA})
 
@@ -359,7 +358,7 @@ def _encrypt_vidlink_id(tmdb_id, session):
     return encoded
 
 
-def _try_vidlink_movie(tmdb_id, quality="") -> Optional[Tuple[str, Optional[str]]]:
+def _try_vidlink_movie(tmdb_id, quality="") -> tuple[str, str | None] | None:
     session = requests.Session()
     session.headers.update({"User-Agent": UA})
 

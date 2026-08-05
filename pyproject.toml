@@ -47,3 +47,14 @@ exclude = ["tests*", "node_modules*"]
 [project.scripts]
 cinnamon = "cinnamon.cli:cli"
 cin = "cinnamon.cli:cli"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"cinnamon/scrapers/_vidlink_crypto.py" = ["E702"]
+

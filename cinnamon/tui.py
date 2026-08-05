@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import asyncio
 
-from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (
@@ -22,7 +21,7 @@ from textual.widgets import (
 )
 
 from .config import load_config
-from .errors import PlayerNotFoundError, ScraperError, TMDBNotFoundError
+from .errors import PlayerNotFoundError, ScraperError
 from .player import play
 from .scrapers import get_scraper
 from .tmdb import TMDBClient

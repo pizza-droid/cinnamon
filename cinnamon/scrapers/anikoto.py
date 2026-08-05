@@ -27,7 +27,7 @@ from urllib3.util.retry import Retry
 
 from ..errors import ScraperNetworkError, ScraperNoStreamError, ScraperParseError
 from ..player import DEFAULT_UA as UA
-from .anime import _normalize_quotes, _normalize_name, _simplify_query
+from .anime import _normalize_name, _normalize_quotes, _simplify_query
 from .base import BaseScraper, ScraperResult
 
 _BASE = "https://anikototv.to"
