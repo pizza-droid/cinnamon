@@ -8,7 +8,7 @@ fixed something, send a PR. Both are appreciated.
 You need Python 3.10+ and mpv or VLC if you want to test playback.
 
 ```bash
-git clone https://github.com/Katzover/cinnamon.git
+git clone https://github.com/pizza-droid/cinnamon.git
 cd cinnamon
 pip install -e .
 ```
