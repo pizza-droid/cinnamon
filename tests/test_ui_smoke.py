@@ -825,6 +825,128 @@ def test_player_strip_embedded_subtitles():
     assert "EXT-X-STREAM-INF" in out
 
 
+def test_player_audio_eng_only():
+    """The proxy must drop non-English audio tracks so no player can fall back
+    to the Italian rendition (vixsrc lists it first, and players that ignore
+    DEFAULT flags pick the first track)."""
+    import cinnamon.player as sp
+
+    master = (
+        "#EXTM3U\n"
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Italian",DEFAULT=NO,AUTOSELECT=NO,'
+        'FORCED=NO,LANGUAGE="ita",URI="ita.m3u8"\n'
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",DEFAULT=YES,AUTOSELECT=YES,'
+        'FORCED=NO,LANGUAGE="eng",URI="eng.m3u8"\n'
+        "#EXT-X-STREAM-INF:BANDWIDTH=1\n"
+        "https://cdn.example/v.m3u8\n"
+    )
+    out = sp._audio_eng_only(master)
+    assert "ita.m3u8" not in out
+    assert "eng.m3u8" in out
+
+    ita_only = master.replace('LANGUAGE="eng"', 'LANGUAGE="ita"').replace('NAME="English"', 'NAME="Italian 2"')
+    assert sp._audio_eng_only(ita_only) == ita_only, "no English audio -> keep all tracks"
+
+    muxed = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://cdn.example/v.m3u8\n"
+    assert sp._audio_eng_only(muxed) == muxed, "muxed master (no audio group) untouched"
+
+
+def test_player_inject_sub_track():
+    """The proxy must replace embedded subtitle tracks with the single English
+    VTT it serves, marked DEFAULT=YES so every player selects it (vixsrc marks
+    the Italian track as default)."""
+    import cinnamon.player as sp
+
+    body = (
+        "#EXTM3U\n"
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="Italian [Forced]",DEFAULT=YES,'
+        'AUTOSELECT=YES,LANGUAGE="ita-forced",URI="ita.m3u8"\n'
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English [CC]",DEFAULT=NO,'
+        'AUTOSELECT=NO,LANGUAGE="eng",URI="eng.m3u8"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="audio"\n'
+        "https://cdn.example/v.m3u8\n"
+    )
+    out = sp._inject_sub_track(body, "http://127.0.0.1:9/subs/eng.vtt")
+    assert "ita.m3u8" not in out
+    assert "eng.m3u8" not in out
+    subs = [ln for ln in out.splitlines() if "TYPE=SUBTITLES" in ln]
+    assert len(subs) == 1, out
+    assert 'LANGUAGE="eng"' in subs[0]
+    assert "DEFAULT=YES" in subs[0]
+    assert "http://127.0.0.1:9/subs/eng.vtt" in subs[0]
+    assert 'SUBTITLES="subs"' in out, "variants must reference the new group"
+
+    media = "#EXTM3U\n#EXTINF:5,\nseg.ts\n"
+    assert sp._inject_sub_track(media, "http://127.0.0.1:9/subs/eng.vtt") == media, "media playlists untouched"
+
+
+def test_player_vlc_flags():
+    """VLC must be forced to English audio/subs and refuse same-directory
+    autoload, mirroring the mpv enforcement; hide_subs turns subs off."""
+    import cinnamon.player as sp
+
+    orig_path, orig_termux = sp._vlc_path, sp._in_termux
+    orig_launch, orig_dl, orig_fetch = sp._launch, sp._download_subtitle, sp._fetch_subtitle_text
+    sp._in_termux = lambda: False
+    sp._vlc_path = lambda: "/usr/bin/vlc"
+    calls = []
+    sp._launch = lambda name, cmd, **kw: calls.append((name, cmd))
+    sp._download_subtitle = lambda url: "/tmp/cinnamon_sub_eng_xxx.vtt"
+    sp._fetch_subtitle_text = lambda url: "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nhi"
+    try:
+        sp.play_vlc("https://x/master.m3u8", title="T", referer="https://ref/", subtitle_url="https://x/s.vtt")
+        name, cmd = calls[0]
+        joined = " ".join(cmd)
+        assert name == "VLC"
+        assert "--audio-language=eng" in joined
+        assert "--sub-language=eng" in joined
+        assert "--no-sub-autodetect-file" in joined
+        assert "--sub-file=/tmp/cinnamon_sub_eng_xxx.vtt" in joined
+        assert "--sub-track=-1" not in joined
+        assert "http://127.0.0.1" in joined, "must proxy the stream"
+
+        calls.clear()
+        sp.play_vlc("https://x/master.m3u8", title="T", hide_subs=True)
+        _, cmd = calls[0]
+        assert "--sub-track=-1" in " ".join(cmd)
+    finally:
+        sp._vlc_path, sp._in_termux = orig_path, orig_termux
+        sp._launch, sp._download_subtitle, sp._fetch_subtitle_text = orig_launch, orig_dl, orig_fetch
+
+
+def test_download_video_english_flags():
+    """Downloads must pin English audio + subs so yt-dlp never muxes the
+    Italian-first tracks from the playlist."""
+    import cinnamon.player as sp
+
+    orig_path, orig_popen = sp._ytdlp_path, sp.subprocess.Popen
+    captured = {}
+
+    class _FakeStdout:
+        def __iter__(self):
+            return iter(())
+
+    class _FakeProc:
+        returncode = 0
+        stdout = _FakeStdout()
+
+        def wait(self):
+            return 0
+
+    sp._ytdlp_path = lambda: "/usr/bin/yt-dlp"
+    sp.subprocess.Popen = lambda cmd, **kw: captured.__setitem__("cmd", cmd) or _FakeProc()
+    try:
+        sp.download_video("https://x/master.m3u8", title="Test", referer="https://ref/")
+        joined = " ".join(captured["cmd"])
+        assert "--audio-lang eng" in joined
+        assert "--sub-langs en.*" in joined
+        assert "--embed-subs" in joined
+        assert "--no-playlist" in joined
+        assert "--referer https://ref/" in joined
+    finally:
+        sp._ytdlp_path, sp.subprocess.Popen = orig_path, orig_popen
+
+
 def test_termux_conf_strips_sub_auto_all():
     """_termux_ensure_mpv_conf must not leave sub-auto=all in mpv.conf: it
     makes mpv auto-load every stray subtitle file it can find (an Italian

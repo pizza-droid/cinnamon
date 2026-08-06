@@ -153,43 +153,53 @@ def _termux_ensure_mpv_conf():
     True pixel-burn-in is not possible for live HLS playback; auto-selecting
     the English subtitle track is the practical equivalent.
     """
-    try:
-        home = os.path.expanduser("~")
-        conf_dir = os.path.join(home, ".config", "mpv")
-        os.makedirs(conf_dir, exist_ok=True)
-        conf_path = os.path.join(conf_dir, "mpv.conf")
-        desired = "alang=eng\nslang=eng\n"
-        if os.path.isfile(conf_path):
-            with open(conf_path, encoding="utf-8") as f:
+    desired = "alang=eng\nslang=eng\n"
+
+    def _ensure(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
                 existing = f.read()
             if "slang=eng" in existing and "sub-auto=all" in existing:
                 # sub-auto=all makes mpv auto-load every stray subtitle file it
                 # can find (e.g. Italian .srt files in the download folder) and
                 # show them on top of the stream - wrong language, wrong cut.
                 lines = [ln for ln in existing.splitlines() if ln.strip() != "sub-auto=all"]
-                with open(conf_path, "w", encoding="utf-8") as f:
+                with open(path, "w", encoding="utf-8") as f:
                     f.write("\n".join(lines))
             elif "slang=eng" not in existing:
-                with open(conf_path, "a", encoding="utf-8") as f:
+                with open(path, "a", encoding="utf-8") as f:
                     f.write("\n" + desired)
         else:
-            with open(conf_path, "w", encoding="utf-8") as f:
+            with open(path, "w", encoding="utf-8") as f:
                 f.write(desired)
+
+    try:
+        _ensure(os.path.join(os.path.expanduser("~"), ".config", "mpv", "mpv.conf"))
+    except OSError:
+        pass
+    # mpv-android reads its config from its app-private dir, not Termux home.
+    # Best effort only — scoped storage can block this on newer Android, and
+    # the playlist rewrite in _referer_proxy_url makes it redundant anyway.
+    try:
+        _ensure("/storage/emulated/0/Android/data/is.xyz.mpv/files/mpv.conf")
     except OSError:
         pass
 
 
-def _termux_open(url, app, referer=None, user_agent=None):
+def _termux_open(url, app, referer=None, subtitle_url=None, hide_subs=False):
     """Launch an Android media app via an explicit `am start` VIEW intent.
 
     On Termux, mpv/vlc are Android apps, not CLI binaries. Relying on the
     pkg wrapper scripts is unreliable (VLC in particular never opens), so we
     invoke the activity manager directly.
 
-    When a referer (or custom UA) is required, the URL is served through a
-    tiny local proxy that injects those headers — many direct hosts
-    (e.g. mp4upload) block hotlinked requests that lack the Referer, which
-    would otherwise make the Android player fail to open the file.
+    The VIEW intent cannot carry player flags, so language enforcement
+    happens by rewriting the playlist: non-English audio tracks are dropped,
+    embedded subtitle tracks are replaced with the single English VTT (or
+    removed entirely when hide_subs is set). Referer-gated hosts (e.g.
+    mp4upload) get the same proxying so child segment requests carry the
+    required headers.
     """
     components = {
         "mpv": "is.xyz.mpv/.MPVActivity",
@@ -201,63 +211,23 @@ def _termux_open(url, app, referer=None, user_agent=None):
     if app == "mpv":
         _termux_ensure_mpv_conf()
 
-    if referer or user_agent:
-        url = _termux_proxy_url(url, referer, user_agent)
+    low = url.lower()
+    hlsish = any(s in low for s in (".m3u8", ".mpd", "/playlist/", "master.m3u8"))
+    if referer or hlsish or subtitle_url or hide_subs:
+        sub_text = _fetch_subtitle_text(subtitle_url) if subtitle_url else None
+        url = _referer_proxy_url(
+            url,
+            referer,
+            strip_subs=bool(subtitle_url) or hide_subs,
+            audio_eng_only=hlsish,
+            sub_text=sub_text,
+        )
 
     cmd = f'am start --user 0 -a android.intent.action.VIEW -d "{url}" -n {comp}'
     try:
         return subprocess.Popen(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as e:
         raise PlayerLaunchError(app, str(e))
-
-
-def _termux_proxy_url(target_url, referer=None, user_agent=None):
-    """Start a local HTTP proxy that forwards to target_url with injected
-    headers, and return the local URL to hand to the Android player."""
-    import threading
-    import urllib.request
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    _PROXY_HEADERS = {}
-    if referer:
-        _PROXY_HEADERS["Referer"] = referer
-    if user_agent:
-        _PROXY_HEADERS["User-Agent"] = user_agent
-
-    class _Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            try:
-                req = urllib.request.Request(target_url, headers=_PROXY_HEADERS)
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    self.send_response(resp.status)
-                    length = resp.headers.get("Content-Length")
-                    ctype = resp.headers.get("Content-Type", "application/octet-stream")
-                    self.send_header("Content-Type", ctype)
-                    if length:
-                        self.send_header("Content-Length", length)
-                    self.send_header("Access-Control-Allow-Origin", "*")
-                    self.end_headers()
-                    while True:
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        try:
-                            self.wfile.write(chunk)
-                        except (BrokenPipeError, ConnectionResetError):
-                            break
-            except Exception:
-                try:
-                    self.send_error(502)
-                except Exception:
-                    pass
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    port = server.server_address[1]
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{port}/video.mp4"
 
 
 def _strip_embedded_subtitles(body):
@@ -269,7 +239,45 @@ def _strip_embedded_subtitles(body):
     return "\n".join(line for line in body.splitlines() if "#EXT-X-MEDIA:TYPE=SUBTITLES" not in line)
 
 
-def _referer_proxy_url(target_url, referer, strip_subs=False):
+def _audio_eng_only(body):
+    """Drop non-English HLS audio track declarations.
+
+    vixsrc lists the Italian audio rendition first in the master playlist, so
+    any player that ignores DEFAULT flags (or picks the first track) ends up
+    with Italian audio. Removing every non-English audio track leaves the
+    English rendition as the only selectable one. If no English audio track is
+    declared (muxed single-audio streams), keep everything: a master with zero
+    audio tracks would break playback entirely."""
+    lines = body.splitlines()
+    if not any("TYPE=AUDIO" in line and re.search(r'LANGUAGE="(?:eng|en)"', line, re.I) for line in lines):
+        return body
+    return "\n".join(
+        line for line in lines if "TYPE=AUDIO" not in line or re.search(r'LANGUAGE="(?:eng|en)"', line, re.I)
+    )
+
+
+def _inject_sub_track(body, sub_uri):
+    """Replace an HLS master's embedded subtitle tracks with a single English
+    track served at sub_uri, marked DEFAULT=YES so every player selects it no
+    matter how the source playlist ordered its tracks (e.g. vixsrc marks the
+    Italian track as default). Masters without video variants are left alone,
+    as are DASH manifests (injection is HLS-specific)."""
+    if "#EXT-X-STREAM-INF" not in body:
+        return body
+    lines = _strip_embedded_subtitles(body).splitlines()
+    out = []
+    for line in lines:
+        if line.startswith("#EXT-X-STREAM-INF") and 'SUBTITLES="' not in line:
+            line += ',SUBTITLES="subs"'
+        out.append(line)
+    out.append(
+        f'#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",DEFAULT=YES,'
+        f'AUTOSELECT=YES,FORCED=NO,LANGUAGE="eng",URI="{sub_uri}"'
+    )
+    return "\n".join(out)
+
+
+def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_only=False, sub_text=None):
     """Desktop equivalent of the Termux proxy — but HLS/DASH aware.
 
     Some CDNs (vidlink's stormvv/bcdn, vixsrc's segment hosts) are fronted by
@@ -290,7 +298,10 @@ def _referer_proxy_url(target_url, referer, strip_subs=False):
     import urllib.request
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    headers = {"Referer": referer, "Origin": referer, "User-Agent": DEFAULT_UA}
+    headers = {"User-Agent": DEFAULT_UA}
+    if referer:
+        headers["Referer"] = referer
+        headers["Origin"] = referer
 
     def _enc(u):
         return base64.urlsafe_b64encode(u.encode()).decode()
@@ -298,10 +309,14 @@ def _referer_proxy_url(target_url, referer, strip_subs=False):
     def _dec(tok):
         return base64.urlsafe_b64decode(tok.encode()).decode()
 
-    def _rewrite_playlist(body, base_url, strip_subs=False):
+    def _rewrite_playlist(body, base_url, strip_subs=False, audio_eng_only=False, sub_uri=None):
         from urllib.parse import urljoin
 
-        if strip_subs:
+        if audio_eng_only:
+            body = _audio_eng_only(body)
+        if sub_uri:
+            body = _inject_sub_track(body, sub_uri)
+        elif strip_subs:
             body = _strip_embedded_subtitles(body)
 
         # Rewrite a bare absolute/relative URL (playlist media lines) to proxy.
@@ -317,20 +332,14 @@ def _referer_proxy_url(target_url, referer, strip_subs=False):
         for line in body.splitlines():
             if line.startswith("#"):
                 # Rewrite URI="..." and url="..." attributes inside tags.
-                line = re.sub(
-                    r'(URI=")([^"]+)(")',
-                    lambda mm: (
-                        mm.group(1) + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}" + mm.group(3)
-                    ),
-                    line,
-                )
-                line = re.sub(
-                    r'(url=")([^"]+)(")',
-                    lambda mm: (
-                        mm.group(1) + f"http://127.0.0.1:{port}/_p/{_enc(urljoin(base_url, mm.group(2)))}" + mm.group(3)
-                    ),
-                    line,
-                )
+                def wrap(mm):
+                    raw = urljoin(base_url, mm.group(2))
+                    if raw.startswith("http://127.0.0.1") or raw.startswith("https://127.0.0.1"):
+                        return mm.group(1) + raw + mm.group(3)
+                    return mm.group(1) + f"http://127.0.0.1:{port}/_p/{_enc(raw)}" + mm.group(3)
+
+                line = re.sub(r'(URI=")([^"]+)(")', wrap, line)
+                line = re.sub(r'(url=")([^"]+)(")', wrap, line)
                 out.append(line)
             elif line.strip():
                 out.append(repl(line.strip()))
@@ -345,6 +354,19 @@ def _referer_proxy_url(target_url, referer, strip_subs=False):
 
         def do_GET(self):
             try:
+                sub_uri = f"http://127.0.0.1:{port}/subs/eng.vtt"
+                # Serve the injected English subtitle track.
+                if self.path == "/subs/eng.vtt":
+                    if sub_bytes is None:
+                        self.send_error(404)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/vtt")
+                    self.send_header("Content-Length", str(len(sub_bytes)))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(sub_bytes)
+                    return
                 if self.path.startswith("/_p/"):
                     real = _dec(self.path[len("/_p/") :])
                     with self._fetch(real) as resp:
@@ -353,7 +375,13 @@ def _referer_proxy_url(target_url, referer, strip_subs=False):
                         # Rewrite nested playlists so their segments also proxy.
                         if "mpegurl" in ctype or real.endswith(".m3u8") or real.endswith(".mpd"):
                             try:
-                                body = _rewrite_playlist(body.decode("utf-8", "replace"), real, strip_subs).encode()
+                                body = _rewrite_playlist(
+                                    body.decode("utf-8", "replace"),
+                                    real,
+                                    strip_subs,
+                                    audio_eng_only,
+                                    sub_uri if "mpegurl" in ctype or real.endswith(".m3u8") else None,
+                                ).encode()
                                 ctype = "application/vnd.apple.mpegurl" if real.endswith(".m3u8") else ctype
                             except Exception:
                                 pass
@@ -370,7 +398,13 @@ def _referer_proxy_url(target_url, referer, strip_subs=False):
                     body = resp.read()
                     if "mpegurl" in ctype or target_url.endswith(".m3u8") or target_url.endswith(".mpd"):
                         try:
-                            body = _rewrite_playlist(body.decode("utf-8", "replace"), target_url, strip_subs).encode()
+                            body = _rewrite_playlist(
+                                body.decode("utf-8", "replace"),
+                                target_url,
+                                strip_subs,
+                                audio_eng_only,
+                                sub_uri if "mpegurl" in ctype or target_url.endswith(".m3u8") else None,
+                            ).encode()
                             ctype = "application/vnd.apple.mpegurl" if target_url.endswith(".m3u8") else ctype
                         except Exception:
                             pass
@@ -391,6 +425,7 @@ def _referer_proxy_url(target_url, referer, strip_subs=False):
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = server.server_address[1]
+    sub_bytes = sub_text.encode("utf-8") if sub_text else None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{port}/_p/{_enc(target_url)}"
 
@@ -514,15 +549,34 @@ def _launch(player_name, cmd, probe_url=None):
     raise PlayerLaunchError(player_name, msg)
 
 
-def play_vlc(url, title="", referer=None):
+def play_vlc(url, title="", referer=None, subtitle_url=None, hide_subs=False):
     exe = _vlc_path()
     if not exe:
         raise PlayerNotFoundError("vlc")
     if _in_termux():
-        return _termux_open(url, "vlc", referer=referer, user_agent=DEFAULT_UA)
-    cmd = [exe, "--play-and-exit", f"--meta-title={title}"]
+        return _termux_open(url, "vlc", referer=referer, subtitle_url=subtitle_url, hide_subs=hide_subs)
+    cmd = [
+        exe,
+        "--play-and-exit",
+        f"--meta-title={title}",
+        "--audio-language=eng",
+        "--sub-language=eng",
+        # VLC auto-loads same-directory subtitle files like mpv's sub-auto=all.
+        "--no-sub-autodetect-file",
+    ]
+    sub_text = _fetch_subtitle_text(subtitle_url) if subtitle_url else None
+    if subtitle_url and sub_text is None:
+        raise PlayerLaunchError("vlc", "Subtitle download failed")
+    if sub_text:
+        cmd.append(f"--sub-file={_subtitle_file(sub_text)}")
+    elif hide_subs:
+        # Only non-English embedded tracks exist; turn subtitles off.
+        cmd.append("--sub-track=-1")
     if referer:
-        cmd.append(f"--http-referrer={referer}")
+        # VLC cannot attach per-request headers either, so the stream is
+        # proxied like the mpv path: only English audio remains and embedded
+        # subtitle tracks are replaced by the single English VTT.
+        url = _referer_proxy_url(url, referer, strip_subs=True, audio_eng_only=True, sub_text=sub_text)
     cmd.append(url)
     return _launch("VLC", cmd)
 
@@ -532,7 +586,7 @@ def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
     if not exe:
         raise PlayerNotFoundError("mpv")
     if _in_termux():
-        return _termux_open(url, "mpv", referer=referer, user_agent=DEFAULT_UA)
+        return _termux_open(url, "mpv", referer=referer, subtitle_url=subtitle_url, hide_subs=hide_subs)
     cmd = [
         exe,
         f"--title={title}",
@@ -565,7 +619,7 @@ def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
             cmd.append(f"--http-header-fields=Referer:{referer}")
             probe_url = None
         else:
-            url = _referer_proxy_url(url, referer, strip_subs=bool(subtitle_url))
+            url = _referer_proxy_url(url, referer, strip_subs=bool(subtitle_url), audio_eng_only=True)
             probe_url = url
     else:
         probe_url = None
@@ -586,18 +640,21 @@ def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
     return _launch("mpv", cmd, probe_url=probe_url)
 
 
-def _download_subtitle(url):
+def _fetch_subtitle_text(url):
+    """Fetch a subtitle file's text (English VTT from the scraper), or None
+    on any failure — callers degrade to no-subtitles rather than crash."""
     import requests
 
-    content = None
     try:
         r = requests.get(url, timeout=15, headers={"User-Agent": DEFAULT_UA})
         r.raise_for_status()
         content = r.text
+        return content[1:] if content.startswith("\ufeff") else content
     except requests.exceptions.RequestException:
-        raise PlayerLaunchError("mpv", "Subtitle download failed")
-    if content.startswith("\ufeff"):
-        content = content[1:]
+        return None
+
+
+def _subtitle_file(content):
     # vidlink serves WebVTT; name it .vtt so mpv parses it as such instead of
     # guessing from the previous .srt suffix. The _eng suffix also makes mpv
     # infer the track language, so --slang=eng selects it.
@@ -606,6 +663,13 @@ def _download_subtitle(url):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(content)
     return path
+
+
+def _download_subtitle(url):
+    content = _fetch_subtitle_text(url)
+    if content is None:
+        raise PlayerLaunchError("mpv", "Subtitle download failed")
+    return _subtitle_file(content)
 
 
 def download_video(url, title="", referer=None, output_dir=".", track_id=None):
@@ -633,6 +697,16 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
         "2",
         "--socket-timeout",
         "60",
+        # English audio and subtitles only. Playlists list non-English tracks
+        # first (vixsrc), and yt-dlp's default selection follows playlist
+        # order — without these flags the download would be Italian.
+        "--audio-lang",
+        "eng",
+        "--write-subs",
+        "--sub-langs",
+        "en.*",
+        "--embed-subs",
+        "--no-playlist",
     ]
     if referer:
         cmd += ["--referer", referer]
@@ -722,10 +796,10 @@ def play(url, title="", player="auto", season=None, episode=None, referer=None, 
                 if not vlc:
                     raise
         if vlc:
-            return play_vlc(url, title, referer)
+            return play_vlc(url, title, referer, subtitle_url, hide_subs)
         raise PlayerNotFoundError("auto")
     if player == "vlc":
-        return play_vlc(url, title, referer)
+        return play_vlc(url, title, referer, subtitle_url, hide_subs)
     if player == "mpv":
         return play_mpv(url, title, referer, subtitle_url, hide_subs)
     raise ValueError(f"Unknown player: {player}. Use vlc, mpv, or auto.")

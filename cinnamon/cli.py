@@ -1150,6 +1150,13 @@ def _resolve_and_play(
     )
 
     if info_only:
+        console.print(f"  [{theme['dim']}]Source:[/{theme['dim']}] {scraper_name}")
+        if result.subtitle_url:
+            console.print(f"  [{theme['dim']}]Subs:[/{theme['dim']}] English VTT")
+        elif result.hide_subs:
+            console.print(f"  [{theme['dim']}]Subs:[/{theme['dim']}] hidden (embedded tracks disabled)")
+        else:
+            console.print(f"  [{theme['dim']}]Subs:[/{theme['dim']}] none")
         console.print(f"  [{theme['dim']}]URL:[/{theme['dim']}] {result.m3u8_url}")
         return None
 
