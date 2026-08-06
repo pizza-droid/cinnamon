@@ -147,7 +147,7 @@ def _anidb_search(session, query):
     results = []
     seen = set()
     for m in re.finditer(
-        r'<a href="https://anidb\\.app/anime/([a-z0-9-]+)" class="anime-card[^"]*" title="([^"]*)"',
+        r'<a href="https://anidb\.app/anime/([a-z0-9-]+)" class="anime-card[^"]*" title="([^"]*)"',
         html,
     ):
         slug, title = m.group(1), m.group(2)
