@@ -509,7 +509,7 @@ def play_vlc(url, title="", referer=None):
     return _launch("VLC", cmd)
 
 
-def play_mpv(url, title="", referer=None, subtitle_url=None):
+def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
     exe = _mpv_path()
     if not exe:
         raise PlayerNotFoundError("mpv")
@@ -550,6 +550,11 @@ def play_mpv(url, title="", referer=None, subtitle_url=None):
     if subtitle_url:
         sub_path = _download_subtitle(subtitle_url)
         cmd += [f"--sub-file={sub_path}"]
+    elif hide_subs:
+        # The stream only carries non-English (e.g. Italian) embedded tracks;
+        # --sid=no beats relying on mpv to skip them, since mpv auto-selects
+        # the default track when --slang=eng finds no match.
+        cmd += ["--sid=no"]
     else:
         cmd += ["--slang=eng", "--subs-with-matching-audio=yes"]
     cmd.append(url)
@@ -559,12 +564,19 @@ def play_mpv(url, title="", referer=None, subtitle_url=None):
 def _download_subtitle(url):
     import requests
 
-    fd, path = tempfile.mkstemp(suffix=".srt", prefix="cinnamon_sub_")
-    r = requests.get(url, timeout=15, headers={"User-Agent": DEFAULT_UA})
-    r.raise_for_status()
-    content = r.text
+    content = None
+    try:
+        r = requests.get(url, timeout=15, headers={"User-Agent": DEFAULT_UA})
+        r.raise_for_status()
+        content = r.text
+    except requests.exceptions.RequestException:
+        raise PlayerLaunchError("mpv", "Subtitle download failed")
     if content.startswith("\ufeff"):
         content = content[1:]
+    # vidlink serves WebVTT; name it .vtt so mpv parses it as such instead of
+    # guessing from the previous .srt suffix.
+    suffix = ".vtt" if content.lstrip().startswith("WEBVTT") else ".srt"
+    fd, path = tempfile.mkstemp(suffix=suffix, prefix="cinnamon_sub_")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(content)
     return path
@@ -673,13 +685,13 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
         raise
 
 
-def play(url, title="", player="auto", season=None, episode=None, referer=None, subtitle_url=None):
+def play(url, title="", player="auto", season=None, episode=None, referer=None, subtitle_url=None, hide_subs=False):
     if player == "auto":
         mpv = _mpv_path()
         vlc = _vlc_path()
         if mpv:
             try:
-                return play_mpv(url, title, referer, subtitle_url)
+                return play_mpv(url, title, referer, subtitle_url, hide_subs)
             except PlayerLaunchError:
                 if not vlc:
                     raise
@@ -689,5 +701,5 @@ def play(url, title="", player="auto", season=None, episode=None, referer=None, 
     if player == "vlc":
         return play_vlc(url, title, referer)
     if player == "mpv":
-        return play_mpv(url, title, referer, subtitle_url)
+        return play_mpv(url, title, referer, subtitle_url, hide_subs)
     raise ValueError(f"Unknown player: {player}. Use vlc, mpv, or auto.")

@@ -1197,6 +1197,7 @@ def _resolve_and_play(
             episode=ep_num,
             referer=result.referer,
             subtitle_url=result.subtitle_url,
+            hide_subs=result.hide_subs,
         )
     except PlayerNotFoundError as e:
         _print_error(str(e))

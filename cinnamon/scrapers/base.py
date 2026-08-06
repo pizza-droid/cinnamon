@@ -10,6 +10,7 @@ class ScraperResult:
     user_agent: str | None = None
     headers: dict = field(default_factory=dict)
     subtitle_url: str | None = None
+    hide_subs: bool = False
 
     def __post_init__(self):
         if not self.title:

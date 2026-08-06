@@ -589,18 +589,176 @@ def test_webstream_english_only():
     }
     sw.requests.Session = lambda: fake
 
+    # vixsrc master without English embedded subs -> vidlink wins with its
+    # own same-source captions; every request is pinned English.
     res = sw.WebStreamScraper().resolve({"show": "BB", "tv_id": 1396, "season": 1, "episode": 1})
-    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
-    assert "lang=en" in res.m3u8_url, res.m3u8_url
+    assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd", res.m3u8_url
     assert res.subtitle_url == "https://cdn.example/subs/eng.vtt", res.subtitle_url
+    assert res.hide_subs is False
     for url in fake.requested:
         assert "lang=en" in url or "audio=eng" in url, f"non-English request: {url}"
     assert any("audio=eng" in u and "subLang=eng" in u for u in fake.requested), "vidlink must pin audio=eng"
+    assert all("ita" not in u for u in fake.requested), f"Italian URL requested: {fake.requested}"
 
     # even when only a non-English track exists, never pass it along
     ita_only = {"stream": {"captions": [{"language": "ita", "url": "https://cdn.example/subs/ita.vtt"}]}}
     assert sw._vidlink_subtitle_url(ita_only) is None
     assert sw._vidlink_subtitle_url({"stream": {}}) is None
+
+
+def test_webstream_subtitle_pairing():
+    """Subtitles must pair with the video they came from. Attaching vidlink
+    captions to a vixsrc video mixes two cuts (timing drifts -> subs appear
+    way early), and vixsrc's non-English embedded tracks (Italian) must
+    never auto-play. So:
+    - vixsrc with English embedded subs -> vixsrc video, its own subs
+    - vixsrc with only Italian subs + vidlink English captions -> vidlink
+      video with its captions (same cut)
+    - vixsrc with only Italian subs + no vidlink captions -> vixsrc video
+      with hide_subs=True so mpv passes --sid=no"""
+    import cinnamon.scrapers.webstream as sw
+
+    class _RecSession(_FakeSession):
+        def __init__(self):
+            super().__init__()
+            self.requested = []
+
+        def get(self, url, **kw):
+            self.requested.append(url)
+            if url.startswith("https://play.example/"):
+                return _Resp(self.master)
+            return super().get(url, **kw)
+
+    master_eng = (
+        '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="eng",URI="eng.m3u8"\n'
+        "#EXT-X-VERSION:3"
+    )
+    master_ita = (
+        '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Italiano",DEFAULT=YES,LANGUAGE="ita",URI="ita.m3u8"\n'
+        "#EXT-X-VERSION:3"
+    )
+    vidlink_eng = {
+        "alternates": {"dash": {"playlist": "https://cdn.example/dash/manifest.mpd"}},
+        "captions": [{"language": "eng", "url": "https://cdn.example/subs/eng.vtt"}],
+    }
+    vidlink_nocaps = {"alternates": {"dash": {"playlist": "https://cdn.example/dash/manifest.mpd"}}, "captions": []}
+
+    def make(master, vidlink_stream, movie=False):
+        fake = _RecSession()
+        fake.master = master
+        routes = {
+            "https://vixsrc.to/api/": _json.dumps({"src": "/embed/tv/xyz"}),
+            "https://vixsrc.to/embed/": (
+                'var data = {"token":"tok","expires":"12345", url: "https://play.example/master.m3u8"};'
+            ),
+        }
+        if vidlink_stream is not None:
+            routes["https://vidlink.pro/api/b/"] = _json.dumps({"stream": vidlink_stream})
+        fake.routes = routes
+        sw.requests.Session = lambda: fake
+        info = {"show": "BB", "tv_id": 1396, "season": 1, "episode": 1}
+        if movie:
+            info = {"show": "Inception", "tv_id": 27205, "media_type": "movie"}
+        return sw.WebStreamScraper().resolve(info), fake
+
+    # vixsrc has English embedded subs -> vixsrc video, its own subs
+    res, _ = make(master_eng, None)
+    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
+    assert res.subtitle_url is None
+    assert res.hide_subs is False
+
+    # vixsrc only has Italian subs -> vidlink + its captions (same cut)
+    res, fake = make(master_ita, vidlink_eng)
+    assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd", res.m3u8_url
+    assert res.subtitle_url == "https://cdn.example/subs/eng.vtt"
+    assert res.hide_subs is False
+
+    # vixsrc only Italian, vidlink has no captions -> vixsrc, subs hidden
+    res, _ = make(master_ita, vidlink_nocaps)
+    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
+    assert res.subtitle_url is None
+    assert res.hide_subs is True
+
+    # movie path follows the same rule
+    res, _ = make(master_ita, vidlink_eng, movie=True)
+    assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd"
+    assert res.subtitle_url == "https://cdn.example/subs/eng.vtt"
+
+    assert sw._has_english_subs(master_eng) is True
+    assert sw._has_english_subs(master_ita) is False
+    assert sw._has_english_subs("#EXTM3U\n#EXT-X-VERSION:3") is False
+    assert (
+        sw._has_english_subs('#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English",LANGUAGE="ENG",URI="e.m3u8"')
+        is True
+    )
+
+
+def test_player_mpv_subtitle_flags():
+    """play_mpv must pass --sid=no when hide_subs is set (vixsrc's Italian
+    embedded track must never auto-play), --sub-file for external English
+    subs, and slang flags otherwise."""
+    import cinnamon.player as sp
+
+    captured = {}
+
+    def fake_launch(player_name, cmd, probe_url=None):
+        captured["cmd"] = cmd
+        return object()
+
+    orig_path, orig_termux, orig_launch, orig_dl = sp._mpv_path, sp._in_termux, sp._launch, sp._download_subtitle
+    sp._mpv_path = lambda: "mpv"
+    sp._in_termux = lambda: False
+    sp._launch = fake_launch
+    sp._download_subtitle = lambda url: "/tmp/cinnamon_sub_1.vtt"
+    try:
+        sp.play_mpv("https://x/1.m3u8", "T", hide_subs=True)
+        assert "--sid=no" in captured["cmd"]
+        assert "--slang=eng" not in captured["cmd"]
+        assert "--subs-with-matching-audio=yes" not in captured["cmd"]
+
+        sp.play_mpv("https://x/1.m3u8", "T", subtitle_url="https://x/sub.vtt")
+        assert "--sub-file=/tmp/cinnamon_sub_1.vtt" in captured["cmd"]
+        assert "--sid=no" not in captured["cmd"]
+
+        sp.play_mpv("https://x/1.m3u8", "T")
+        assert "--slang=eng" in captured["cmd"]
+        assert "--subs-with-matching-audio=yes" in captured["cmd"]
+        assert "--sid=no" not in captured["cmd"]
+    finally:
+        sp._mpv_path, sp._in_termux, sp._launch, sp._download_subtitle = orig_path, orig_termux, orig_launch, orig_dl
+
+
+def test_download_subtitle_vtt_extension():
+    """vidlink serves WebVTT; the temp file must be named .vtt (not .srt) so
+    mpv parses it as WebVTT."""
+    import sys
+
+    import cinnamon.player as sp
+
+    class _FakeResp:
+        status_code = 200
+        text = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nhi"
+
+        def raise_for_status(self):
+            pass
+
+    class _FakeRequests:
+        @staticmethod
+        def get(url, timeout=0, headers=None):
+            return _FakeResp()
+
+    orig = sys.modules.get("requests")
+    sys.modules["requests"] = _FakeRequests
+    try:
+        path = sp._download_subtitle("https://x/sub.vtt")
+        assert path.endswith(".vtt"), path
+        with open(path, encoding="utf-8") as f:
+            assert f.read().startswith("WEBVTT")
+    finally:
+        if orig is None:
+            del sys.modules["requests"]
+        else:
+            sys.modules["requests"] = orig
 
 
 def test_info_only():
@@ -706,6 +864,9 @@ def main():
     test_cornclick_resolve_unpacks_proxy()
     test_cornclick_no_sources()
     test_webstream_english_only()
+    test_webstream_subtitle_pairing()
+    test_player_mpv_subtitle_flags()
+    test_download_subtitle_vtt_extension()
     test_info_only()
     test_download_flag()
     test_eof_empty()
