@@ -16,7 +16,9 @@ It also checks the dead `tui` command and the focus style builder.
 import os
 import sys
 import tempfile
+import zlib
 
+import requests
 from click.testing import CliRunner
 
 import cinnamon.cli as c
@@ -60,6 +62,8 @@ class _FakeResult:
         self.referer = referer
         self.user_agent = None
         self.headers = {}
+        self.subtitle_url = None
+        self.hide_subs = False
 
 
 class _FakeScraper:
@@ -80,6 +84,7 @@ def _install_fakes():
     c.play = lambda *a, **k: _Proc()
     c.download_video = lambda *a, **k: None
     c.ytdlp_install_hint = lambda: "python -m pip install yt-dlp"
+    c.english_audio_ok = lambda *a, **k: True
 
 
 class _Proc:
@@ -886,13 +891,19 @@ def test_player_vlc_flags():
     import cinnamon.player as sp
 
     orig_path, orig_termux = sp._vlc_path, sp._in_termux
-    orig_launch, orig_dl, orig_fetch = sp._launch, sp._download_subtitle, sp._fetch_subtitle_text
+    orig_launch, orig_dl, orig_fetch, orig_subfile = (
+        sp._launch,
+        sp._download_subtitle,
+        sp._fetch_subtitle_text,
+        sp._subtitle_file,
+    )
     sp._in_termux = lambda: False
     sp._vlc_path = lambda: "/usr/bin/vlc"
     calls = []
     sp._launch = lambda name, cmd, **kw: calls.append((name, cmd))
     sp._download_subtitle = lambda url: "/tmp/cinnamon_sub_eng_xxx.vtt"
     sp._fetch_subtitle_text = lambda url: "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nhi"
+    sp._subtitle_file = lambda content: "/tmp/cinnamon_sub_eng_xxx.vtt"
     try:
         sp.play_vlc("https://x/master.m3u8", title="T", referer="https://ref/", subtitle_url="https://x/s.vtt")
         name, cmd = calls[0]
@@ -911,7 +922,12 @@ def test_player_vlc_flags():
         assert "--sub-track=-1" in " ".join(cmd)
     finally:
         sp._vlc_path, sp._in_termux = orig_path, orig_termux
-        sp._launch, sp._download_subtitle, sp._fetch_subtitle_text = orig_launch, orig_dl, orig_fetch
+        sp._launch, sp._download_subtitle, sp._fetch_subtitle_text, sp._subtitle_file = (
+            orig_launch,
+            orig_dl,
+            orig_fetch,
+            orig_subfile,
+        )
 
 
 def test_download_video_english_flags():
@@ -945,6 +961,237 @@ def test_download_video_english_flags():
         assert "--referer https://ref/" in joined
     finally:
         sp._ytdlp_path, sp.subprocess.Popen = orig_path, orig_popen
+
+
+# --------------------------------------------------------------------------
+# audio-language probe (cinnamon/scrapers/audio.py)
+# --------------------------------------------------------------------------
+
+
+def _ts_packet(pid, payload, adaptation=0):
+    if adaptation:
+        # adaptation field + payload: AFC=3, stuffing like real vixsrc/dulo PSI
+        afc = 0x30
+        payload = bytes([adaptation]) + b"\xff" * adaptation + payload
+    else:
+        afc = 0x10
+    hdr = bytes([0x47, 0x40 | ((pid >> 8) & 0x1F), pid & 0xFF, afc])
+    return hdr + payload[:184].ljust(184, b"\xff")
+
+
+def _pat_payload(pmt_pid):
+    sec = bytearray(b"\x00" + b"\xb0\x00" + b"\x00\x01" + b"\xc1" + b"\x00\x00" + b"\x00\x01")
+    sec += bytes(((0xE0 | (pmt_pid >> 8)), pmt_pid & 0xFF))
+    sec += zlib.crc32(sec).to_bytes(4, "big")
+    n = len(sec) - 3
+    sec[1] = 0xB0 | (n >> 8)
+    sec[2] = n & 0xFF
+    return b"\x00" + sec
+
+
+def _pmt_payload(audio_pid, lang):
+    desc = b"\x0a\x03" + lang.encode("ascii")
+    es = b"\x0f" + bytes(((0xE0 | (audio_pid >> 8)), audio_pid & 0xFF))
+    es += bytes(((0xF0 | (len(desc) >> 8)), len(desc) & 0xFF)) + desc
+    sec = bytearray(b"\x02" + b"\xb0\x00" + b"\x00\x01" + b"\xc1" + b"\x00\x00" + b"\xe0\x10" + b"\xf0\x00")
+    sec += es
+    sec += zlib.crc32(sec).to_bytes(4, "big")
+    n = len(sec) - 3
+    sec[1] = 0xB0 | (n >> 8)
+    sec[2] = n & 0xFF
+    return b"\x00" + sec
+
+
+def _muxed_ts(lang, adaptation=0):
+    pat = _ts_packet(0, _pat_payload(0x0101), adaptation=adaptation)
+    pmt = _ts_packet(0x0101, _pmt_payload(0x0111, lang), adaptation=adaptation)
+    # two extra packets make the blob a 16-byte multiple for AES-CBC; the
+    # parser only ever reads PAT/PMT from the first packets anyway
+    return pat + pmt + _ts_packet(0x0121, b"\x01" * 32) + _ts_packet(0x0122, b"\x02" * 32)
+
+
+def _audio_fake(routes):
+    class _R:
+        def __init__(self, data):
+            self.content = data if isinstance(data, bytes) else data.encode()
+            self.text = self.content.decode("utf-8", "replace")
+            self.status_code = 200
+            self.headers = {}
+
+    class _S:
+        def get(self, url, **kw):
+            if url not in routes:
+                raise requests.exceptions.ConnectionError(f"unrouted: {url}")
+            return _R(routes[url])
+
+    return lambda: _S()
+
+
+_MUXED_MASTER = (
+    "#EXTM3U\n"
+    "#EXT-X-VERSION:3\n"
+    "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080\n"
+    "https://cdn.example/chunk.m3u8\n"
+)
+_MUXED_PLAYLIST = (
+    "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nhttps://cdn.example/seg/0001.ts\n"
+)
+_MUXED_ENC_PLAYLIST = (
+    "#EXTM3U\n"
+    "#EXT-X-VERSION:3\n"
+    "#EXT-X-TARGETDURATION:10\n"
+    '#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example/enc.key",IV=0x00000000000000000000000000000000\n'
+    "#EXTINF:10.0,\n"
+    "https://cdn.example/seg/0001.ts\n"
+)
+_MPD_ITA = (
+    '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'
+    '<Period><AdaptationSet mimeType="audio/mp4" lang="ita">'
+    '<Representation id="a" codecs="mp4a.40.2" bandwidth="128000"/></AdaptationSet>'
+    '<AdaptationSet mimeType="video/mp4" contentType="video">'
+    '<Representation id="v" codecs="avc1" bandwidth="1000000"/></AdaptationSet></Period></MPD>'
+)
+_ITA_ONLY_AUDIO = (
+    "#EXTM3U\n"
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Italian",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,'
+    'LANGUAGE="ita",URI="https://cdn.example/a/ita.m3u8"\n'
+    "#EXT-X-VERSION:3"
+)
+
+
+def test_audio_group_and_mpd():
+    """Group-based HLS masters and DASH manifests declare audio languages
+    declaratively: Italian-only is rejected, English wins."""
+    import cinnamon.scrapers.audio as sa
+
+    sa.requests.Session = _audio_fake({"https://x.example/m.m3u8": _MASTER_ITA_AUDIO})
+    assert sa.audio_languages("https://x.example/m.m3u8") == {"eng", "ita"}
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is True
+
+    sa.requests.Session = _audio_fake({"https://x.example/m.m3u8": _MASTER_ITA})
+    assert sa.audio_languages("https://x.example/m.m3u8") is None
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is True
+
+    sa.requests.Session = _audio_fake({"https://x.example/m.m3u8": _MPD_ITA})
+    assert sa.audio_languages("https://x.example/m.m3u8") == {"ita"}
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is False
+
+    sa.requests.Session = _audio_fake({"https://x.example/m.m3u8": _MPD_ITA.replace('lang="ita"', 'lang="en"')})
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is True
+    print("[ ok ] audio probe: HLS audio groups + DASH languages")
+
+
+def test_audio_muxed_ts():
+    """Muxed streams (no audio group) are probed via the first segment's
+    PAT/PMT ISO 639 descriptors — plaintext and AES-128-encrypted."""
+    from Crypto.Cipher import AES
+
+    import cinnamon.scrapers.audio as sa
+
+    plain = _muxed_ts("ita")
+    routes = {
+        "https://cdn.example/master.m3u8": _MUXED_MASTER,
+        "https://cdn.example/chunk.m3u8": _MUXED_PLAYLIST,
+        "https://cdn.example/seg/0001.ts": plain,
+    }
+    sa.requests.Session = _audio_fake(routes)
+    assert sa.audio_languages("https://cdn.example/master.m3u8") == {"ita"}
+    assert sa.english_audio_ok("https://cdn.example/master.m3u8") is False
+
+    routes["https://cdn.example/seg/0001.ts"] = _muxed_ts("eng")
+    assert sa.english_audio_ok("https://cdn.example/master.m3u8") is True
+
+    # real vixsrc/dulo PSI packets carry an adaptation field (stuffing) — the
+    # language must still be found after it
+    routes["https://cdn.example/seg/0001.ts"] = _muxed_ts("ita", adaptation=100)
+    assert sa.audio_languages("https://cdn.example/master.m3u8") == {"ita"}
+
+    key = b"K" * 16
+    encrypted = AES.new(key, AES.MODE_CBC, b"\x00" * 16).encrypt(plain)
+    routes = {
+        "https://cdn.example/master.m3u8": _MUXED_MASTER,
+        "https://cdn.example/chunk.m3u8": _MUXED_ENC_PLAYLIST,
+        "https://cdn.example/enc.key": key,
+        "https://cdn.example/seg/0001.ts": encrypted,
+    }
+    sa.requests.Session = _audio_fake(routes)
+    assert sa.audio_languages("https://cdn.example/master.m3u8") == {"ita"}
+    assert sa.english_audio_ok("https://cdn.example/master.m3u8") is False
+    print("[ ok ] audio probe: muxed TS segments (plain + AES-128)")
+
+
+def test_audio_probe_fail_open():
+    """A stream whose language cannot be determined is accepted: refusing
+    every unverifiable stream would break more titles than it fixes."""
+    import cinnamon.scrapers.audio as sa
+
+    class _Dead:
+        def get(self, url, **kw):
+            raise sa.requests.exceptions.ConnectionError("nope")
+
+    sa.requests.Session = lambda: _Dead()
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is True
+
+    sa.requests.Session = _audio_fake({"https://x.example/m.m3u8": _MUXED_MASTER})
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is True
+    print("[ ok ] audio probe: unverifiable streams fail open")
+
+
+def test_audio_chain_rejection():
+    """A resolved stream that provably lacks English audio is rejected and
+    the fallback chain continues; the final Source reflects the winner."""
+    import cinnamon.scrapers.audio as sa
+
+    class _Italian:
+        name = "webstream"
+        description = "fake ita"
+
+        def search(self, q):
+            return []
+
+        def resolve(self, info):
+            return _FakeResult(title="ITA", url="https://ita.example/master.m3u8")
+
+    class _Good:
+        name = "dulo"
+        description = "fake good"
+
+        def search(self, q):
+            return []
+
+        def resolve(self, info):
+            return _FakeResult(title="ENG", url="https://eng.example/master.m3u8")
+
+    def gs(name):
+        if name == "webstream":
+            return _Italian()
+        if name == "dulo":
+            return _Good()
+        return None
+
+    sa.requests.Session = _audio_fake(
+        {
+            "https://ita.example/master.m3u8": _ITA_ONLY_AUDIO,
+            "https://eng.example/master.m3u8": _MASTER_ENG_AUDIO,
+        }
+    )
+    old = (c._get_tmdb, c.get_scraper, c.list_scrapers, c.english_audio_ok)
+    try:
+        _install_fakes()
+        c.get_scraper = gs
+        c.list_scrapers = lambda: [
+            {"name": "webstream", "description": "f", "builtin": True},
+            {"name": "dulo", "description": "g", "builtin": True},
+        ]
+        c.english_audio_ok = sa.english_audio_ok
+        r = CliRunner().invoke(c.cli, ["watch", "--id", "10", "-t", "movie", "--info-only"], input="")
+        assert r.exit_code == 0, r.output
+        assert "Stream ready" in r.output, r.output
+        assert "Source: dulo" in r.output, r.output
+        assert "Source: webstream" not in r.output, r.output
+        print("[ ok ] resolve chain rejects Italian-audio stream -> next scraper")
+    finally:
+        c._get_tmdb, c.get_scraper, c.list_scrapers, c.english_audio_ok = old
 
 
 def test_termux_conf_strips_sub_auto_all():
@@ -1087,6 +1334,14 @@ def main():
     test_webstream_subtitle_pairing()
     test_player_mpv_subtitle_flags()
     test_player_strip_embedded_subtitles()
+    test_player_audio_eng_only()
+    test_player_inject_sub_track()
+    test_player_vlc_flags()
+    test_download_video_english_flags()
+    test_audio_group_and_mpd()
+    test_audio_muxed_ts()
+    test_audio_probe_fail_open()
+    test_audio_chain_rejection()
     test_termux_conf_strips_sub_auto_all()
     test_download_subtitle_vtt_extension()
     test_info_only()

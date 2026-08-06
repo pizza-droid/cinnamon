@@ -39,6 +39,7 @@ from .errors import (
 )
 from .player import download_video, play, ytdlp_install_hint
 from .scrapers import get_scraper, list_scrapers
+from .scrapers.audio import english_audio_ok
 from .tmdb import TMDBClient
 
 console = Console()
@@ -1051,6 +1052,19 @@ def _play_with_menu(
                 quality = Prompt.ask("Quality (480p, 720p, 1080p, best, worst)", default=quality or "best")
 
 
+def _reject_non_english_audio(attempt_name, result):
+    """True when the resolved stream provably lacks English audio.
+
+    Anime is exempt: Japanese audio with English subs is expected there.
+    Streams whose language cannot be determined are accepted (fail-open).
+    """
+    if attempt_name in ("anime", "anikoto"):
+        return False
+    if not result.m3u8_url:
+        return False
+    return not english_audio_ok(result.m3u8_url, result.referer)
+
+
 def _resolve_and_play(
     show,
     season_num,
@@ -1121,6 +1135,9 @@ def _resolve_and_play(
                     future = pool.submit(attempt.resolve, info)
                     result = future.result(timeout=RESOLVE_TIMEOUT)
             if result:
+                if _reject_non_english_audio(attempt_name, result):
+                    last_error = f"Scraper [bold]{attempt_name}[/bold] has no English audio."
+                    continue
                 scraper_name = attempt_name
                 break
             last_error = f"Scraper [bold]{attempt_name}[/bold] returned nothing."
@@ -1149,8 +1166,9 @@ def _resolve_and_play(
         )
     )
 
+    console.print(f"  [{theme['dim']}]Source:[/{theme['dim']}] {scraper_name}")
+
     if info_only:
-        console.print(f"  [{theme['dim']}]Source:[/{theme['dim']}] {scraper_name}")
         if result.subtitle_url:
             console.print(f"  [{theme['dim']}]Subs:[/{theme['dim']}] English VTT")
         elif result.hide_subs:
