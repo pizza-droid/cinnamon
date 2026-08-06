@@ -34,7 +34,7 @@ def _vixsrc_english_sub_url(master_text):
 
     Prefers a plain dialogue track over a "[CC]" one when both exist."""
     eng = []
-    for line in re.findall(r'#EXT-X-MEDIA:TYPE=SUBTITLES[^\n]*', master_text):
+    for line in re.findall(r"#EXT-X-MEDIA:TYPE=SUBTITLES[^\n]*", master_text):
         lang = re.search(r'LANGUAGE="([^"]+)"', line)
         if not lang or lang.group(1).lower() not in _EN_SUB_LANGS:
             continue
@@ -54,10 +54,38 @@ def _vixsrc_sub_vtt_url(session, sub_playlist_url):
         pl = session.get(sub_playlist_url, timeout=TIMEOUT).text
     except requests.exceptions.RequestException:
         return None
-    seg = re.search(r'https?://\S+', pl)
+    seg = re.search(r"https?://\S+", pl)
     if not seg:
         return None
     return seg.group(0).rstrip()
+
+
+def _vixsrc_audio_ok(master_text):
+    """vixsrc (an Italian site) serves Italian-only renditions for titles it
+    lacks English tracks for; no player flag can fix that, so such streams
+    are rejected at resolve time.
+
+    When the master declares an audio group, English audio must exist and no
+    non-English track may be the default (mpv-android follows DEFAULT flags,
+    desktop mpv is told --alang=eng). When audio is muxed into the video
+    renditions (no audio group) the language is unknowable, so English
+    subtitle tracks stand in as proof of an English rendition."""
+    audio_lines = re.findall(r"#EXT-X-MEDIA:TYPE=AUDIO[^\n]*", master_text)
+    if not audio_lines:
+        return _vixsrc_english_sub_url(master_text) is not None
+    langs = []
+    defaults = []
+    for line in audio_lines:
+        lang = re.search(r'LANGUAGE="([^"]+)"', line)
+        if lang:
+            langs.append(lang.group(1).lower())
+            if "DEFAULT=YES" in line:
+                defaults.append(lang.group(1).lower())
+    if not any(lang in _EN_SUB_LANGS for lang in langs):
+        return False
+    if defaults and any(lang not in _EN_SUB_LANGS for lang in defaults):
+        return False
+    return True
 
 
 class WebStreamScraper(BaseScraper):
@@ -94,13 +122,13 @@ class WebStreamScraper(BaseScraper):
                     res = _try_vixsrc_movie(tmdb_id, quality)
                     if res:
                         vixsrc_url, sub_url = res
-                except ScraperNetworkError:
+                except (ScraperNetworkError, ScraperNoStreamError):
                     pass
 
             if not vixsrc_url and _time.time() < deadline:
                 try:
                     vidlink_url = _try_vidlink_movie(tmdb_id, quality)
-                except ScraperNetworkError:
+                except (ScraperNetworkError, ScraperNoStreamError):
                     pass
 
             if vixsrc_url:
@@ -140,13 +168,13 @@ class WebStreamScraper(BaseScraper):
                 res = _try_vixsrc(tmdb_id, season, episode, quality)
                 if res:
                     vixsrc_url, sub_url = res
-            except ScraperNetworkError:
+            except (ScraperNetworkError, ScraperNoStreamError):
                 pass
 
         if not vixsrc_url and _time.time() < deadline:
             try:
                 vidlink_url = _try_vidlink(tmdb_id, season, episode, quality)
-            except ScraperNetworkError:
+            except (ScraperNetworkError, ScraperNoStreamError):
                 pass
 
         if vixsrc_url:
@@ -221,6 +249,8 @@ def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, str | None] 
     master_url = f"{playlist.group(1)}{sep}token={token.group(1)}&expires={expires.group(1)}&h=1&lang=en"
 
     master_resp = _verify_playlist(session, master_url, "vixsrc")
+    if not _vixsrc_audio_ok(master_resp.text):
+        raise ScraperNoStreamError("vixsrc", "Only non-English audio is available for this title on vixsrc")
     eng_sub_playlist = _vixsrc_english_sub_url(master_resp.text)
     sub_url = _vixsrc_sub_vtt_url(session, eng_sub_playlist) if eng_sub_playlist else None
 
@@ -348,6 +378,8 @@ def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, str | None] | None:
     master_url = f"{playlist.group(1)}{sep}token={token.group(1)}&expires={expires.group(1)}&h=1&lang=en"
 
     master_resp = _verify_playlist(session, master_url, "vixsrc")
+    if not _vixsrc_audio_ok(master_resp.text):
+        raise ScraperNoStreamError("vixsrc", "Only non-English audio is available for this title on vixsrc")
     eng_sub_playlist = _vixsrc_english_sub_url(master_resp.text)
     sub_url = _vixsrc_sub_vtt_url(session, eng_sub_playlist) if eng_sub_playlist else None
 

@@ -557,17 +557,37 @@ def test_cornclick_no_sources():
 
 
 _MASTER_ENG = (
-    '#EXTM3U\n'
+    "#EXTM3U\n"
     '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English [CC]",LANGUAGE="eng",'
     'URI="https://cdn.example/subs/cc.m3u8"\n'
     '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="eng",'
     'URI="https://cdn.example/subs/eng.m3u8"\n'
     "#EXT-X-VERSION:3"
 )
+_MASTER_ENG_AUDIO = (
+    "#EXTM3U\n"
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Italian",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO,'
+    'LANGUAGE="ita",URI="https://cdn.example/a/ita.m3u8"\n'
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,'
+    'LANGUAGE="eng",URI="https://cdn.example/a/eng.m3u8"\n'
+    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="eng",'
+    'URI="https://cdn.example/subs/eng.m3u8"\n'
+    "#EXT-X-VERSION:3"
+)
 _MASTER_ITA = (
-    '#EXTM3U\n'
+    "#EXTM3U\n"
     '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Italiano",DEFAULT=YES,LANGUAGE="ita",'
     'URI="https://cdn.example/subs/ita.m3u8"\n'
+    "#EXT-X-VERSION:3"
+)
+_MASTER_ITA_AUDIO = (
+    "#EXTM3U\n"
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Italian",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,'
+    'LANGUAGE="ita",URI="https://cdn.example/a/ita.m3u8"\n'
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO,'
+    'LANGUAGE="eng",URI="https://cdn.example/a/eng.m3u8"\n'
+    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="eng",'
+    'URI="https://cdn.example/subs/eng.m3u8"\n'
     "#EXT-X-VERSION:3"
 )
 _VIDLINK_STREAM = _json.dumps(
@@ -596,7 +616,7 @@ class _WebRecSession(_FakeSession):
         if url.startswith("https://play.example/"):
             return _Resp(self.master)
         if url.startswith("https://cdn.example/subs/"):
-            return _Resp('#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:3472,\nhttps://cdn.example/subs/eng.vtt\n')
+            return _Resp("#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:3472,\nhttps://cdn.example/subs/eng.vtt\n")
         return super().get(url, **kw)
 
 
@@ -662,32 +682,53 @@ def test_webstream_english_only():
 
 
 def test_webstream_subtitle_pairing():
-    """Subtitles must pair with the video they came from: vixsrc's own
-    English WebVTT or nothing. Italian-only streams play with embedded
-    tracks disabled (hide_subs), and vidlink's third-party captions are
-    never attached to any video."""
+    """vixsrc streams are rejected unless English audio is on the table, so
+    an Italian rendition can never reach the player:
+    - muxed audio + English subs -> vixsrc + its own English VTT
+    - muxed audio + only Italian subs -> rejected -> vidlink fallback
+    - audio group with Italian as default -> rejected -> vidlink fallback
+    - audio group, English default -> vixsrc + English VTT"""
+    import cinnamon.scrapers.webstream as sw
 
-    # vixsrc with only Italian embedded subs -> vixsrc video, subs hidden
-    res, _ = _webstream_resolve(master=_MASTER_ITA)
-    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
-    assert res.subtitle_url is None
-    assert res.hide_subs is True
-
-    # movie path follows the same rules
-    res, _ = _webstream_resolve(movie=True)
+    # muxed audio (no audio group) + English subs -> vixsrc + English VTT
+    res, _ = _webstream_resolve()
     assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
     assert res.subtitle_url == "https://cdn.example/subs/eng.vtt", res.subtitle_url
     assert res.hide_subs is False
 
-    res, _ = _webstream_resolve(master=_MASTER_ITA, movie=True)
+    # audio group with English as default -> vixsrc + English VTT
+    res, _ = _webstream_resolve(master=_MASTER_ENG_AUDIO)
     assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
-    assert res.subtitle_url is None
-    assert res.hide_subs is True
+    assert res.subtitle_url == "https://cdn.example/subs/eng.vtt", res.subtitle_url
+    assert res.hide_subs is False
 
-    res, _ = _webstream_resolve(vixsrc_ok=False, movie=True)
+    # muxed audio + only Italian subs -> rejected, vidlink fallback
+    res, _ = _webstream_resolve(master=_MASTER_ITA)
     assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd", res.m3u8_url
     assert res.subtitle_url is None
-    assert res.hide_subs is False
+
+    # audio group with Italian as default -> rejected, vidlink fallback
+    res, _ = _webstream_resolve(master=_MASTER_ITA_AUDIO)
+    assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd", res.m3u8_url
+    assert res.subtitle_url is None
+
+    # movie path follows the same rules
+    res, _ = _webstream_resolve(master=_MASTER_ENG_AUDIO, movie=True)
+    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
+    assert res.subtitle_url == "https://cdn.example/subs/eng.vtt", res.subtitle_url
+
+    res, _ = _webstream_resolve(master=_MASTER_ITA, movie=True)
+    assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd", res.m3u8_url
+    assert res.subtitle_url is None
+
+    assert sw._vixsrc_audio_ok(_MASTER_ENG) is True
+    assert sw._vixsrc_audio_ok(_MASTER_ENG_AUDIO) is True
+    assert sw._vixsrc_audio_ok(_MASTER_ITA) is False
+    assert sw._vixsrc_audio_ok(_MASTER_ITA_AUDIO) is False
+    ita_only_audio = (
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Italiano",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="ita",URI="i.m3u8"'
+    )
+    assert sw._vixsrc_audio_ok(ita_only_audio) is False
 
 
 def test_player_mpv_subtitle_flags():
