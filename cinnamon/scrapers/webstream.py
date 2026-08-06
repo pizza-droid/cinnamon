@@ -214,15 +214,17 @@ def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None
 
 
 def _vidlink_subtitle_url(data):
+    """Return the English subtitle track only.
+
+    Picking a fallback track is how Italian (or any other) subtitles slip
+    into playback: vidlink lists captions per language and we must never
+    hand the player a non-English one, not even as a last resort."""
     captions = data.get("stream", {}).get("captions", [])
-    eng = None
     for cap in captions:
         lang = (cap.get("language", "") or cap.get("lang", "")).strip().lower()
         if lang in ("eng", "en", "english"):
             return cap.get("url")
-        if not eng and lang:
-            eng = cap
-    return eng["url"] if eng else (captions[0]["url"] if captions else None)
+    return None
 
 
 def _vidlink_dash_url(data):

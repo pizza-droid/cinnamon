@@ -554,6 +554,55 @@ def test_cornclick_no_sources():
         pass
 
 
+def test_webstream_english_only():
+    """webstream must only ever request/pass English tracks: every vixsrc
+    URL carries lang=en, vidlink pins audio=eng&subLang=eng, and the
+    subtitle picker never returns a non-English track (no Italian)."""
+    import cinnamon.scrapers.webstream as sw
+
+    class _RecSession(_FakeSession):
+        def __init__(self):
+            super().__init__()
+            self.requested = []
+
+        def get(self, url, **kw):
+            self.requested.append(url)
+            return super().get(url, **kw)
+
+    fake = _RecSession()
+    fake.routes = {
+        "https://vixsrc.to/api/": _json.dumps({"src": "/embed/tv/xyz"}),
+        "https://vixsrc.to/embed/": (
+            'var data = {"token":"tok","expires":"12345", url: "https://play.example/master.m3u8"};'
+        ),
+        "https://vidlink.pro/api/b/": _json.dumps(
+            {
+                "stream": {
+                    "alternates": {"dash": {"playlist": "https://cdn.example/dash/manifest.mpd"}},
+                    "captions": [
+                        {"language": "ita", "url": "https://cdn.example/subs/ita.vtt"},
+                        {"language": "eng", "url": "https://cdn.example/subs/eng.vtt"},
+                    ],
+                }
+            }
+        ),
+    }
+    sw.requests.Session = lambda: fake
+
+    res = sw.WebStreamScraper().resolve({"show": "BB", "tv_id": 1396, "season": 1, "episode": 1})
+    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
+    assert "lang=en" in res.m3u8_url, res.m3u8_url
+    assert res.subtitle_url == "https://cdn.example/subs/eng.vtt", res.subtitle_url
+    for url in fake.requested:
+        assert "lang=en" in url or "audio=eng" in url, f"non-English request: {url}"
+    assert any("audio=eng" in u and "subLang=eng" in u for u in fake.requested), "vidlink must pin audio=eng"
+
+    # even when only a non-English track exists, never pass it along
+    ita_only = {"stream": {"captions": [{"language": "ita", "url": "https://cdn.example/subs/ita.vtt"}]}}
+    assert sw._vidlink_subtitle_url(ita_only) is None
+    assert sw._vidlink_subtitle_url({"stream": {}}) is None
+
+
 def test_info_only():
     _run("info-only", ["search", "BB", "-s", "1", "-e", "1", "--info-only"], "1\n")
 
@@ -656,6 +705,7 @@ def main():
     test_pressplayz_not_encoded()
     test_cornclick_resolve_unpacks_proxy()
     test_cornclick_no_sources()
+    test_webstream_english_only()
     test_info_only()
     test_download_flag()
     test_eof_empty()

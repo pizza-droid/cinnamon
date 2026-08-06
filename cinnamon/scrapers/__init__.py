@@ -14,12 +14,12 @@ from .webstream import WebStreamScraper
 
 _BUILTIN_SCRAPERS = [
     WebStreamScraper,
+    NovaScraper,
+    DuloScraper,
+    CornClickScraper,
+    PressPlayzScraper,
     AnimeScraper,
     AnikotoScraper,
-    DuloScraper,
-    NovaScraper,
-    PressPlayzScraper,
-    CornClickScraper,
 ]
 
 
