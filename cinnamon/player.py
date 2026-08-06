@@ -254,7 +254,16 @@ def _termux_proxy_url(target_url, referer=None, user_agent=None):
     return f"http://127.0.0.1:{port}/video.mp4"
 
 
-def _referer_proxy_url(target_url, referer):
+def _strip_embedded_subtitles(body):
+    """Drop HLS embedded subtitle track declarations.
+
+    Used when an external English VTT is attached: the player then cannot
+    auto-select an embedded track — which is how Italian subtitles and
+    mis-timed HLS WebVTT tracks slip into playback."""
+    return "\n".join(line for line in body.splitlines() if "#EXT-X-MEDIA:TYPE=SUBTITLES" not in line)
+
+
+def _referer_proxy_url(target_url, referer, strip_subs=False):
     """Desktop equivalent of the Termux proxy — but HLS/DASH aware.
 
     Some CDNs (vidlink's stormvv/bcdn, vixsrc's segment hosts) are fronted by
@@ -283,8 +292,11 @@ def _referer_proxy_url(target_url, referer):
     def _dec(tok):
         return base64.urlsafe_b64decode(tok.encode()).decode()
 
-    def _rewrite_playlist(body, base_url):
+    def _rewrite_playlist(body, base_url, strip_subs=False):
         from urllib.parse import urljoin
+
+        if strip_subs:
+            body = _strip_embedded_subtitles(body)
 
         # Rewrite a bare absolute/relative URL (playlist media lines) to proxy.
         def repl(raw):
@@ -335,7 +347,7 @@ def _referer_proxy_url(target_url, referer):
                         # Rewrite nested playlists so their segments also proxy.
                         if "mpegurl" in ctype or real.endswith(".m3u8") or real.endswith(".mpd"):
                             try:
-                                body = _rewrite_playlist(body.decode("utf-8", "replace"), real).encode()
+                                body = _rewrite_playlist(body.decode("utf-8", "replace"), real, strip_subs).encode()
                                 ctype = "application/vnd.apple.mpegurl" if real.endswith(".m3u8") else ctype
                             except Exception:
                                 pass
@@ -352,7 +364,7 @@ def _referer_proxy_url(target_url, referer):
                     body = resp.read()
                     if "mpegurl" in ctype or target_url.endswith(".m3u8") or target_url.endswith(".mpd"):
                         try:
-                            body = _rewrite_playlist(body.decode("utf-8", "replace"), target_url).encode()
+                            body = _rewrite_playlist(body.decode("utf-8", "replace"), target_url, strip_subs).encode()
                             ctype = "application/vnd.apple.mpegurl" if target_url.endswith(".m3u8") else ctype
                         except Exception:
                             pass
@@ -543,13 +555,16 @@ def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
             cmd.append(f"--http-header-fields=Referer:{referer}")
             probe_url = None
         else:
-            url = _referer_proxy_url(url, referer)
+            url = _referer_proxy_url(url, referer, strip_subs=bool(subtitle_url))
             probe_url = url
     else:
         probe_url = None
     if subtitle_url:
         sub_path = _download_subtitle(subtitle_url)
         cmd += [f"--sub-file={sub_path}"]
+        # The stream's embedded subtitle tracks are stripped from the master
+        # playlist (via the proxy above) so the external English VTT is the
+        # only track mpv can select — no Italian, no mis-timed HLS WebVTT.
     elif hide_subs:
         # The stream only carries non-English (e.g. Italian) embedded tracks;
         # --sid=no beats relying on mpv to skip them, since mpv auto-selects

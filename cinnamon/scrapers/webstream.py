@@ -29,17 +29,35 @@ def _verify_playlist(session, master_url, source):
 _EN_SUB_LANGS = ("eng", "en", "english")
 
 
-def _has_english_subs(master_text):
-    """True when the master playlist carries an English embedded subtitle track.
+def _vixsrc_english_sub_url(master_text):
+    """URI of the English embedded subtitle playlist, or None.
 
-    A playlist whose only subtitles are non-English (e.g. Italian) counts as
-    sub-less: mpv would otherwise auto-select that track and show Italian
-    subtitles even with --slang=eng."""
+    Prefers a plain dialogue track over a "[CC]" one when both exist."""
+    eng = []
     for line in re.findall(r'#EXT-X-MEDIA:TYPE=SUBTITLES[^\n]*', master_text):
         lang = re.search(r'LANGUAGE="([^"]+)"', line)
-        if lang and lang.group(1).lower() in _EN_SUB_LANGS:
-            return True
-    return False
+        if not lang or lang.group(1).lower() not in _EN_SUB_LANGS:
+            continue
+        uri = re.search(r'URI="([^"]+)"', line)
+        if uri:
+            eng.append((uri.group(1), "cc" in line.lower()))
+    if not eng:
+        return None
+    non_cc = [u for u, is_cc in eng if not is_cc]
+    return (non_cc or [u for u, _ in eng])[0]
+
+
+def _vixsrc_sub_vtt_url(session, sub_playlist_url):
+    """vixsrc serves each subtitle track as an HLS playlist wrapping a single
+    giant WebVTT segment; resolve it to the segment URL for direct download."""
+    try:
+        pl = session.get(sub_playlist_url, timeout=TIMEOUT).text
+    except requests.exceptions.RequestException:
+        return None
+    seg = re.search(r'https?://\S+', pl)
+    if not seg:
+        return None
+    return seg.group(0).rstrip()
 
 
 class WebStreamScraper(BaseScraper):
@@ -68,46 +86,36 @@ class WebStreamScraper(BaseScraper):
         if media_type == "movie":
             vixsrc_ref = f"https://vixsrc.to/embed/movie/{tmdb_id}"
             vixsrc_url = None
-            vixsrc_eng_subs = False
-            vidlink_url = None
             sub_url = None
+            vidlink_url = None
 
             if _time.time() < deadline:
                 try:
                     res = _try_vixsrc_movie(tmdb_id, quality)
                     if res:
-                        vixsrc_url, vixsrc_eng_subs = res
+                        vixsrc_url, sub_url = res
                 except ScraperNetworkError:
                     pass
 
-            if _time.time() < deadline:
+            if not vixsrc_url and _time.time() < deadline:
                 try:
-                    result = _try_vidlink_movie(tmdb_id, quality)
-                    if result:
-                        vidlink_url, sub_url = result
+                    vidlink_url = _try_vidlink_movie(tmdb_id, quality)
                 except ScraperNetworkError:
                     pass
 
             if vixsrc_url:
                 label = quality.upper() if quality else "Auto"
-                # vidlink's captions belong to vidlink's cut; attaching them to a
-                # vixsrc video mixes two sources and drifts the timing (subs show
-                # up minutes early). Prefer vidlink when vixsrc cannot show
-                # English subs on its own, and hide vixsrc's non-English tracks.
-                if vidlink_url and sub_url and not vixsrc_eng_subs:
-                    return ScraperResult(
-                        title=f"{show} ({label})",
-                        m3u8_url=vidlink_url,
-                        referer="https://vidlink.pro/",
-                        user_agent=UA,
-                        subtitle_url=sub_url,
-                    )
+                # vixsrc's own English WebVTT (same cut, verified English) is
+                # the only subtitle source we trust; when it has none, play
+                # with embedded tracks disabled rather than risk a non-English
+                # or mis-timed track.
                 return ScraperResult(
                     title=f"{show} ({label})",
                     m3u8_url=vixsrc_url,
                     referer=vixsrc_ref,
                     user_agent=UA,
-                    hide_subs=not vixsrc_eng_subs,
+                    subtitle_url=sub_url,
+                    hide_subs=sub_url is None,
                 )
 
             if vidlink_url:
@@ -117,7 +125,6 @@ class WebStreamScraper(BaseScraper):
                     m3u8_url=vidlink_url,
                     referer="https://vidlink.pro/",
                     user_agent=UA,
-                    subtitle_url=sub_url,
                 )
 
             raise ScraperNoStreamError(self.name, f"No HTTP stream found for {show}")
@@ -125,42 +132,32 @@ class WebStreamScraper(BaseScraper):
         # TV
         vixsrc_ref = f"https://vixsrc.to/embed/tv/{tmdb_id}/{season}/{episode}"
         vixsrc_url = None
-        vixsrc_eng_subs = False
-        vidlink_url = None
         sub_url = None
+        vidlink_url = None
 
         if _time.time() < deadline:
             try:
                 res = _try_vixsrc(tmdb_id, season, episode, quality)
                 if res:
-                    vixsrc_url, vixsrc_eng_subs = res
+                    vixsrc_url, sub_url = res
             except ScraperNetworkError:
                 pass
 
-        if not vixsrc_eng_subs and _time.time() < deadline:
+        if not vixsrc_url and _time.time() < deadline:
             try:
-                result = _try_vidlink(tmdb_id, season, episode, quality)
-                if result:
-                    vidlink_url, sub_url = result
+                vidlink_url = _try_vidlink(tmdb_id, season, episode, quality)
             except ScraperNetworkError:
                 pass
 
         if vixsrc_url:
             label = quality.upper() if quality else "Auto"
-            if vidlink_url and sub_url and not vixsrc_eng_subs:
-                return ScraperResult(
-                    title=f"{show} S{season:02d}E{episode:02d} ({label})",
-                    m3u8_url=vidlink_url,
-                    referer="https://vidlink.pro/",
-                    user_agent=UA,
-                    subtitle_url=sub_url,
-                )
             return ScraperResult(
                 title=f"{show} S{season:02d}E{episode:02d} ({label})",
                 m3u8_url=vixsrc_url,
                 referer=vixsrc_ref,
                 user_agent=UA,
-                hide_subs=not vixsrc_eng_subs,
+                subtitle_url=sub_url,
+                hide_subs=sub_url is None,
             )
 
         if vidlink_url:
@@ -170,7 +167,6 @@ class WebStreamScraper(BaseScraper):
                 m3u8_url=vidlink_url,
                 referer="https://vidlink.pro/",
                 user_agent=UA,
-                subtitle_url=sub_url,
             )
 
         raise ScraperNoStreamError(self.name, f"No HTTP stream found for {show}")
@@ -179,7 +175,7 @@ class WebStreamScraper(BaseScraper):
 _QUALITY_RENDITIONS = {"480p": "480p", "720p": "720p", "1080p": "1080p", "best": "", "worst": "worst"}
 
 
-def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None:
+def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, str | None] | None:
     session = requests.Session()
     session.headers.update({"User-Agent": UA})
 
@@ -225,10 +221,11 @@ def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None
     master_url = f"{playlist.group(1)}{sep}token={token.group(1)}&expires={expires.group(1)}&h=1&lang=en"
 
     master_resp = _verify_playlist(session, master_url, "vixsrc")
-    has_subs = _has_english_subs(master_resp.text)
+    eng_sub_playlist = _vixsrc_english_sub_url(master_resp.text)
+    sub_url = _vixsrc_sub_vtt_url(session, eng_sub_playlist) if eng_sub_playlist else None
 
     if not quality:
-        return (master_url, has_subs)
+        return (master_url, sub_url)
 
     # Parse master playlist and filter by quality
     variants = re.findall(
@@ -236,7 +233,7 @@ def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None
         master_resp.text,
     )
     if not variants:
-        return (master_url, has_subs)
+        return (master_url, sub_url)
 
     target = quality.replace("p", "")
     if quality == "best":
@@ -247,21 +244,7 @@ def _try_vixsrc(tmdb_id, season, episode, quality="") -> tuple[str, bool] | None
         matches = [v for v in variants if v[0] == target]
         match = matches[0] if matches else max(variants, key=lambda v: int(v[0]))
 
-    return (match[1], has_subs)
-
-
-def _vidlink_subtitle_url(data):
-    """Return the English subtitle track only.
-
-    Picking a fallback track is how Italian (or any other) subtitles slip
-    into playback: vidlink lists captions per language and we must never
-    hand the player a non-English one, not even as a last resort."""
-    captions = data.get("stream", {}).get("captions", [])
-    for cap in captions:
-        lang = (cap.get("language", "") or cap.get("lang", "")).strip().lower()
-        if lang in ("eng", "en", "english"):
-            return cap.get("url")
-    return None
+    return (match[1], sub_url)
 
 
 def _vidlink_dash_url(data):
@@ -291,7 +274,7 @@ def _vidlink_quality_url(data, quality=""):
     return qualities[res]["url"]
 
 
-def _try_vidlink(tmdb_id, season, episode, quality="") -> tuple[str, str | None] | None:
+def _try_vidlink(tmdb_id, season, episode, quality="") -> str | None:
     session = requests.Session()
     session.headers.update({"User-Agent": UA})
 
@@ -316,12 +299,10 @@ def _try_vidlink(tmdb_id, season, episode, quality="") -> tuple[str, str | None]
     if not isinstance(data, dict) or not data.get("stream"):
         raise ScraperNetworkError("vidlink", "No stream in response")
 
-    url = _vidlink_dash_url(data) or _vidlink_quality_url(data, quality)
-    sub_url = _vidlink_subtitle_url(data)
-    return (url, sub_url)
+    return _vidlink_dash_url(data) or _vidlink_quality_url(data, quality)
 
 
-def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, bool] | None:
+def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, str | None] | None:
     session = requests.Session()
     session.headers.update({"User-Agent": UA})
 
@@ -367,17 +348,18 @@ def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, bool] | None:
     master_url = f"{playlist.group(1)}{sep}token={token.group(1)}&expires={expires.group(1)}&h=1&lang=en"
 
     master_resp = _verify_playlist(session, master_url, "vixsrc")
-    has_subs = _has_english_subs(master_resp.text)
+    eng_sub_playlist = _vixsrc_english_sub_url(master_resp.text)
+    sub_url = _vixsrc_sub_vtt_url(session, eng_sub_playlist) if eng_sub_playlist else None
 
     if not quality:
-        return (master_url, has_subs)
+        return (master_url, sub_url)
 
     variants = re.findall(
         r"#EXT-X-STREAM-INF:.*?RESOLUTION=\d+x(\d+).*?\n(https?://\S+)",
         master_resp.text,
     )
     if not variants:
-        return (master_url, has_subs)
+        return (master_url, sub_url)
 
     target = quality.replace("p", "")
     if quality == "best":
@@ -388,7 +370,7 @@ def _try_vixsrc_movie(tmdb_id, quality="") -> tuple[str, bool] | None:
         matches = [v for v in variants if v[0] == target]
         match = matches[0] if matches else max(variants, key=lambda v: int(v[0]))
 
-    return (match[1], has_subs)
+    return (match[1], sub_url)
 
 
 def _encrypt_vidlink_id(tmdb_id, session):
@@ -412,7 +394,7 @@ def _encrypt_vidlink_id(tmdb_id, session):
     return encoded
 
 
-def _try_vidlink_movie(tmdb_id, quality="") -> tuple[str, str | None] | None:
+def _try_vidlink_movie(tmdb_id, quality="") -> str | None:
     session = requests.Session()
     session.headers.update({"User-Agent": UA})
 
@@ -437,6 +419,4 @@ def _try_vidlink_movie(tmdb_id, quality="") -> tuple[str, str | None] | None:
     if not isinstance(data, dict) or not data.get("stream"):
         raise ScraperNetworkError("vidlink", "No stream in response")
 
-    url = _vidlink_dash_url(data) or _vidlink_quality_url(data, quality)
-    sub_url = _vidlink_subtitle_url(data)
-    return (url, sub_url)
+    return _vidlink_dash_url(data) or _vidlink_quality_url(data, quality)
