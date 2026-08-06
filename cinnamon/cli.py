@@ -1053,10 +1053,12 @@ def _play_with_menu(
 
 
 def _reject_non_english_audio(attempt_name, result):
-    """True when the resolved stream provably lacks English audio.
+    """True when the resolved stream's English audio cannot be proven.
 
     Anime is exempt: Japanese audio with English subs is expected there.
-    Streams whose language cannot be determined are accepted (fail-open).
+    Unverifiable muxed streams are refused too: a silent fallback to Italian
+    audio (muxed sources carry no language metadata when their TS lacks
+    descriptors) is worse than no source at all.
     """
     if attempt_name in ("anime", "anikoto"):
         return False
@@ -1136,7 +1138,10 @@ def _resolve_and_play(
                     result = future.result(timeout=RESOLVE_TIMEOUT)
             if result:
                 if _reject_non_english_audio(attempt_name, result):
-                    last_error = f"Scraper [bold]{attempt_name}[/bold] has no English audio."
+                    last_error = (
+                        f"Scraper [bold]{attempt_name}[/bold]: English audio could not be "
+                        f"verified (stream may be Italian) — refused."
+                    )
                     continue
                 scraper_name = attempt_name
                 break

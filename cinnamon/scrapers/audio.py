@@ -1,22 +1,23 @@
 """Resolve-time English-audio verification.
 
-The English-only policy is enforced here: any stream whose audio language can
-be proven non-English is rejected at resolve time, so the fallback chain moves
-on to a source that actually speaks English. Streams whose language cannot be
-determined are allowed (fail-open) — refusing every unverifiable stream would
-break more titles than it fixes.
+The English-only policy is enforced here: a stream is acceptable only when
+its English audio can be PROVEN. Everything else — provably Italian, or
+muxed audio whose language is unreadable or untagged — is refused, so the
+fallback chain moves on to a source that actually speaks English.
 
 Language sources, cheapest first:
 - HLS master with an audio group: the #EXT-X-MEDIA:TYPE=AUDIO lines declare
-  every language (vixsrc style).
+  every language (vixsrc style). English presence wins: the playback proxy
+  strips the non-English tracks afterwards.
 - DASH manifest: the lang attribute on audio adaptations.
 - Muxed HLS (no audio group): the audio lives inside the TS segments — the
   first segment's header packets are downloaded (Range request), decrypted
   with the playlist's AES-128 key when present, and the PAT/PMT parsed for
   ISO 639 language descriptors.
 
-Anime scrapers are exempt: Japanese audio with English subs is their stock
-trade, and the policy targets non-English dubs such as Italian.
+Anime scrapers are exempt in the resolve chain: Japanese audio with English
+subs is their stock trade, and the policy targets non-English dubs such as
+Italian.
 """
 
 import re
@@ -33,12 +34,10 @@ _AUDIO_STREAM_TYPES = (0x03, 0x04, 0x0F, 0x11, 0x81, 0x86, 0x87)
 
 
 def english_audio_ok(stream_url, referer=None):
-    """True when the stream carries English audio or its language cannot be
-    determined; False when it provably does not."""
+    """True only when the stream provably carries English audio. False when
+    the audio is non-English, untagged, or unreadable — never risk Italian."""
     langs = audio_languages(stream_url, referer)
-    if langs is None:
-        return True
-    return bool(langs & _EN_LANGS)
+    return bool(langs) and bool(langs & _EN_LANGS)
 
 
 def audio_languages(stream_url, referer=None, timeout=15):

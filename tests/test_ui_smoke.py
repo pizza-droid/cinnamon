@@ -1070,7 +1070,7 @@ def test_audio_group_and_mpd():
 
     sa.requests.Session = _audio_fake({"https://x.example/m.m3u8": _MASTER_ITA})
     assert sa.audio_languages("https://x.example/m.m3u8") is None
-    assert sa.english_audio_ok("https://x.example/m.m3u8") is True
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is False
 
     sa.requests.Session = _audio_fake({"https://x.example/m.m3u8": _MPD_ITA})
     assert sa.audio_languages("https://x.example/m.m3u8") == {"ita"}
@@ -1120,9 +1120,9 @@ def test_audio_muxed_ts():
     print("[ ok ] audio probe: muxed TS segments (plain + AES-128)")
 
 
-def test_audio_probe_fail_open():
-    """A stream whose language cannot be determined is accepted: refusing
-    every unverifiable stream would break more titles than it fixes."""
+def test_audio_probe_fail_closed():
+    """A stream whose language cannot be determined is REFUSED: a silent
+    fallback to Italian muxed audio is worse than no source at all."""
     import cinnamon.scrapers.audio as sa
 
     class _Dead:
@@ -1130,15 +1130,18 @@ def test_audio_probe_fail_open():
             raise sa.requests.exceptions.ConnectionError("nope")
 
     sa.requests.Session = lambda: _Dead()
-    assert sa.english_audio_ok("https://x.example/m.m3u8") is True
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is False
 
     sa.requests.Session = _audio_fake({"https://x.example/m.m3u8": _MUXED_MASTER})
-    assert sa.english_audio_ok("https://x.example/m.m3u8") is True
-    print("[ ok ] audio probe: unverifiable streams fail open")
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is False
+
+    sa.requests.Session = _audio_fake({"https://x.example/m.m3u8": _MUXED_PLAYLIST})
+    assert sa.english_audio_ok("https://x.example/m.m3u8") is False
+    print("[ ok ] audio probe: unverifiable streams fail closed")
 
 
 def test_audio_chain_rejection():
-    """A resolved stream that provably lacks English audio is rejected and
+    """A resolved stream whose English audio cannot be proven is rejected and
     the fallback chain continues; the final Source reflects the winner."""
     import cinnamon.scrapers.audio as sa
 
@@ -1151,6 +1154,16 @@ def test_audio_chain_rejection():
 
         def resolve(self, info):
             return _FakeResult(title="ITA", url="https://ita.example/master.m3u8")
+
+    class _Unverifiable:
+        name = "nova"
+        description = "fake muxed"
+
+        def search(self, q):
+            return []
+
+        def resolve(self, info):
+            return _FakeResult(title="MUXED", url="https://mux.example/master.m3u8")
 
     class _Good:
         name = "dulo"
@@ -1165,6 +1178,8 @@ def test_audio_chain_rejection():
     def gs(name):
         if name == "webstream":
             return _Italian()
+        if name == "nova":
+            return _Unverifiable()
         if name == "dulo":
             return _Good()
         return None
@@ -1172,6 +1187,7 @@ def test_audio_chain_rejection():
     sa.requests.Session = _audio_fake(
         {
             "https://ita.example/master.m3u8": _ITA_ONLY_AUDIO,
+            "https://mux.example/master.m3u8": _MUXED_MASTER,
             "https://eng.example/master.m3u8": _MASTER_ENG_AUDIO,
         }
     )
@@ -1181,6 +1197,7 @@ def test_audio_chain_rejection():
         c.get_scraper = gs
         c.list_scrapers = lambda: [
             {"name": "webstream", "description": "f", "builtin": True},
+            {"name": "nova", "description": "m", "builtin": True},
             {"name": "dulo", "description": "g", "builtin": True},
         ]
         c.english_audio_ok = sa.english_audio_ok
@@ -1189,7 +1206,8 @@ def test_audio_chain_rejection():
         assert "Stream ready" in r.output, r.output
         assert "Source: dulo" in r.output, r.output
         assert "Source: webstream" not in r.output, r.output
-        print("[ ok ] resolve chain rejects Italian-audio stream -> next scraper")
+        assert "Source: nova" not in r.output, r.output
+        print("[ ok ] resolve chain rejects Italian + unverifiable audio -> next scraper")
     finally:
         c._get_tmdb, c.get_scraper, c.list_scrapers, c.english_audio_ok = old
 
@@ -1340,7 +1358,7 @@ def main():
     test_download_video_english_flags()
     test_audio_group_and_mpd()
     test_audio_muxed_ts()
-    test_audio_probe_fail_open()
+    test_audio_probe_fail_closed()
     test_audio_chain_rejection()
     test_termux_conf_strips_sub_auto_all()
     test_download_subtitle_vtt_extension()
