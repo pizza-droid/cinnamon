@@ -158,14 +158,20 @@ def _termux_ensure_mpv_conf():
         conf_dir = os.path.join(home, ".config", "mpv")
         os.makedirs(conf_dir, exist_ok=True)
         conf_path = os.path.join(conf_dir, "mpv.conf")
-        desired = "alang=eng\nslang=eng\nsub-auto=all\n"
+        desired = "alang=eng\nslang=eng\n"
         if os.path.isfile(conf_path):
             with open(conf_path, encoding="utf-8") as f:
                 existing = f.read()
             if "slang=eng" in existing and "sub-auto=all" in existing:
-                return
-            with open(conf_path, "a", encoding="utf-8") as f:
-                f.write("\n" + desired)
+                # sub-auto=all makes mpv auto-load every stray subtitle file it
+                # can find (e.g. Italian .srt files in the download folder) and
+                # show them on top of the stream - wrong language, wrong cut.
+                lines = [ln for ln in existing.splitlines() if ln.strip() != "sub-auto=all"]
+                with open(conf_path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines))
+            elif "slang=eng" not in existing:
+                with open(conf_path, "a", encoding="utf-8") as f:
+                    f.write("\n" + desired)
         else:
             with open(conf_path, "w", encoding="utf-8") as f:
                 f.write(desired)
@@ -531,6 +537,10 @@ def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
         exe,
         f"--title={title}",
         "--alang=eng",
+        # Override any mpv.conf sub-auto=all/exact/fuzzy: mpv must never
+        # auto-load stray subtitle files from the working directory (that is
+        # how an Italian .srt for a different cut ends up on screen).
+        "--sub-auto=no",
         "--force-window",
         "--cache=yes",
         "--cache-secs=300",
@@ -561,7 +571,7 @@ def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
         probe_url = None
     if subtitle_url:
         sub_path = _download_subtitle(subtitle_url)
-        cmd += [f"--sub-file={sub_path}"]
+        cmd += [f"--sub-file={sub_path}", "--slang=eng"]
         # The stream's embedded subtitle tracks are stripped from the master
         # playlist (via the proxy above) so the external English VTT is the
         # only track mpv can select — no Italian, no mis-timed HLS WebVTT.
@@ -589,9 +599,10 @@ def _download_subtitle(url):
     if content.startswith("\ufeff"):
         content = content[1:]
     # vidlink serves WebVTT; name it .vtt so mpv parses it as such instead of
-    # guessing from the previous .srt suffix.
+    # guessing from the previous .srt suffix. The _eng suffix also makes mpv
+    # infer the track language, so --slang=eng selects it.
     suffix = ".vtt" if content.lstrip().startswith("WEBVTT") else ".srt"
-    fd, path = tempfile.mkstemp(suffix=suffix, prefix="cinnamon_sub_")
+    fd, path = tempfile.mkstemp(suffix=suffix, prefix="cinnamon_sub_eng_")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(content)
     return path

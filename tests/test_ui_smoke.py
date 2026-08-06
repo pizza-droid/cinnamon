@@ -13,7 +13,9 @@ UI does not crash on:
 It also checks the dead `tui` command and the focus style builder.
 """
 
+import os
 import sys
+import tempfile
 
 from click.testing import CliRunner
 
@@ -690,8 +692,10 @@ def test_webstream_subtitle_pairing():
 
 def test_player_mpv_subtitle_flags():
     """play_mpv must pass --sid=no when hide_subs is set (vixsrc's Italian
-    embedded track must never auto-play), --sub-file for external English
-    subs, and slang flags otherwise."""
+    embedded track must never auto-play), --sub-file + --slang=eng for the
+    external English VTT, and slang flags otherwise. --sub-auto=no must
+    always be present so stray subtitle files in the working directory are
+    never auto-loaded."""
     import cinnamon.player as sp
 
     captured = {}
@@ -704,7 +708,7 @@ def test_player_mpv_subtitle_flags():
     sp._mpv_path = lambda: "mpv"
     sp._in_termux = lambda: False
     sp._launch = fake_launch
-    sp._download_subtitle = lambda url: "/tmp/cinnamon_sub_1.vtt"
+    sp._download_subtitle = lambda url: "/tmp/cinnamon_sub_eng_1.vtt"
     try:
         sp.play_mpv("https://x/1.m3u8", "T", hide_subs=True)
         assert "--sid=no" in captured["cmd"]
@@ -712,20 +716,23 @@ def test_player_mpv_subtitle_flags():
         assert "--subs-with-matching-audio=yes" not in captured["cmd"]
 
         sp.play_mpv("https://x/1.m3u8", "T", subtitle_url="https://x/sub.vtt")
-        assert "--sub-file=/tmp/cinnamon_sub_1.vtt" in captured["cmd"]
+        assert "--sub-file=/tmp/cinnamon_sub_eng_1.vtt" in captured["cmd"]
+        assert "--slang=eng" in captured["cmd"]
         assert "--sid=no" not in captured["cmd"]
 
         sp.play_mpv("https://x/1.m3u8", "T")
         assert "--slang=eng" in captured["cmd"]
         assert "--subs-with-matching-audio=yes" in captured["cmd"]
         assert "--sid=no" not in captured["cmd"]
+        assert "--sub-auto=no" in captured["cmd"]
     finally:
         sp._mpv_path, sp._in_termux, sp._launch, sp._download_subtitle = orig_path, orig_termux, orig_launch, orig_dl
 
 
 def test_download_subtitle_vtt_extension():
     """vidlink serves WebVTT; the temp file must be named .vtt (not .srt) so
-    mpv parses it as WebVTT."""
+    mpv parses it as WebVTT, and the _eng prefix makes mpv infer the track
+    language so --slang=eng selects it."""
     import sys
 
     import cinnamon.player as sp
@@ -747,6 +754,7 @@ def test_download_subtitle_vtt_extension():
     try:
         path = sp._download_subtitle("https://x/sub.vtt")
         assert path.endswith(".vtt"), path
+        assert "cinnamon_sub_eng_" in path, path
         with open(path, encoding="utf-8") as f:
             assert f.read().startswith("WEBVTT")
     finally:
@@ -774,6 +782,40 @@ def test_player_strip_embedded_subtitles():
     assert "ita.m3u8" not in out
     assert "TYPE=AUDIO" in out, "audio tracks must survive"
     assert "EXT-X-STREAM-INF" in out
+
+
+def test_termux_conf_strips_sub_auto_all():
+    """_termux_ensure_mpv_conf must not leave sub-auto=all in mpv.conf: it
+    makes mpv auto-load every stray subtitle file it can find (an Italian
+    .srt for a different cut -> subs way early)."""
+    import cinnamon.player as sp
+
+    tmp = tempfile.mkdtemp()
+    orig = sp.os.path.expanduser
+
+    def home(prefix):
+        sp.os.path.expanduser = lambda p: os.path.join(tmp, prefix)
+        return os.path.join(tmp, prefix, ".config", "mpv", "mpv.conf")
+
+    try:
+        conf = home("fresh")
+        sp._termux_ensure_mpv_conf()
+        with open(conf, encoding="utf-8") as f:
+            content = f.read()
+        assert "sub-auto" not in content
+        assert "slang=eng" in content
+
+        conf = home("dirty")
+        os.makedirs(os.path.dirname(conf), exist_ok=True)
+        with open(conf, "w", encoding="utf-8") as f:
+            f.write("alang=eng\nslang=eng\nsub-auto=all\n")
+        sp._termux_ensure_mpv_conf()
+        with open(conf, encoding="utf-8") as f:
+            content = f.read()
+        assert "sub-auto" not in content, content
+        assert "slang=eng" in content, content
+    finally:
+        sp.os.path.expanduser = orig
 
 
 def test_info_only():
@@ -882,6 +924,7 @@ def main():
     test_webstream_subtitle_pairing()
     test_player_mpv_subtitle_flags()
     test_player_strip_embedded_subtitles()
+    test_termux_conf_strips_sub_auto_all()
     test_download_subtitle_vtt_extension()
     test_info_only()
     test_download_flag()
