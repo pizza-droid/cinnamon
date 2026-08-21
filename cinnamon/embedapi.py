@@ -118,9 +118,6 @@ def _normalize_search_result(item, media_type="tv"):
 
 
 class EmbedClient:
-    def __init__(self, api_key=None):
-        pass
-
     def _request(self, path, params=None):
         params = params or {}
         url = f"{BASE_URL}{path}"
@@ -183,13 +180,6 @@ class EmbedClient:
 
     def get_season_details(self, tv_id, season_number):
         return self._request("/season", {"tmdb_id": tv_id, "season": season_number})
-
-    def get_episode_details(self, tv_id, season_number, episode_number):
-        season_data = self.get_season_details(tv_id, season_number)
-        for ep in season_data.get("episodes", []):
-            if ep.get("episode_number") == episode_number:
-                return ep
-        raise TMDBNotFoundError(f"Episode S{season_number}E{episode_number}")
 
     def get_movie_details(self, movie_id):
         data = self._request("/movie", {"tmdb_id": movie_id})

@@ -1,9 +1,11 @@
 import concurrent.futures
+import re
 import subprocess
 import sys
 import time
 import webbrowser
 from functools import wraps
+from urllib.request import Request, urlopen
 
 import click
 import questionary
@@ -37,9 +39,8 @@ from .errors import (
     TMDBNotFoundError,
     TMDBRateLimitError,
 )
-from .player import download_video, play, ytdlp_install_hint
+from .player import DEFAULT_UA, download_video, play, ytdlp_install_hint
 from .scrapers import get_scraper, list_scrapers
-from .scrapers.audio import english_audio_ok
 from .tmdb import TMDBClient
 
 console = Console()
@@ -203,9 +204,6 @@ _UPDATE_CHECK_CACHE = 86400  # 24 hours
 _UPDATE_CHECKED = False  # in-process dedup
 
 _UPDATE_REPO = "pizza-droid/cinnamon"
-
-
-_UPDATE_CHECK_FALLBACK_DAYS = 7
 
 
 _search_cache = {}
@@ -674,54 +672,6 @@ def _handle_anime_selection(
     )
 
 
-def _handle_tv_selection(
-    show: dict,
-    tmdb,
-    season: int | None,
-    ep_start: int | None,
-    ep_end: int | None,
-    scraper: str | None,
-    player: str | None,
-    quality: str | None,
-    info_only: bool,
-    download: bool,
-):
-    """Route a TV result through the episode picker."""
-    mtype = show.get("_media_type", "tv")
-    title_key = "name" if mtype == "tv" else "title"
-    show_name = show.get(title_key, "?")
-
-    # Auto-detect anime from TMDB data
-    if scraper is None and mtype == "tv" and _is_anime(show):
-        scraper = "anime"
-        _print_info("Detected anime — using [bold]anime[/bold] scraper")
-
-    if mtype == "movie":
-        _play_movie(show, scraper, player, quality, info_only, download)
-        return None
-
-    if season is not None and ep_start is not None:
-        _play_with_menu(
-            show,
-            season,
-            ep_start,
-            ep_end,
-            f"S{season:02d}E{ep_start:02d}",
-            scraper,
-            player,
-            quality,
-            info_only,
-            download,
-        )
-        return None
-
-    theme = get_theme()
-    console.clear()
-    console.print(Panel(f"[bold {theme['accent']}]{show_name}[/bold {theme['accent']}]", border_style=theme["border"]))
-
-    return _interactive_episode_picker(tmdb, show, scraper, player, quality, info_only, download, ep_start, ep_end)
-
-
 def _handle_search_selection(
     show: dict,
     season: int | None,
@@ -798,49 +748,6 @@ def _handle_errors(fn):
             _print_error("Something went wrong.", str(e)[:500])
 
     return wrapper
-
-
-def _pick_combined(items, message):
-    """Picker for mixed TV/movie results; tags each entry with its type."""
-    if not items:
-        return None
-    try:
-        choices = []
-        for item in items:
-            mtype = item.get("_media_type", "tv")
-            title = item.get("title") or item.get("name") or "?"
-            date = item.get("release_date") or item.get("first_air_date") or ""
-            year = (date or "")[:4]
-            tag = "Movie" if mtype == "movie" else "TV"
-            label = f"{title}  ({year})  [{tag}]"
-            choices.append(questionary.Choice(title=label, value=item))
-        return _select(message, choices)
-    except Exception:
-        # Fallback to a numbered table
-        table = Table(border_style="dim")
-        table.add_column("#", style="cyan")
-        table.add_column("Title", style="white")
-        table.add_column("Year", style="green")
-        table.add_column("Type", style="yellow")
-        for i, item in enumerate(items, 1):
-            mtype = item.get("_media_type", "tv")
-            title = item.get("title") or item.get("name") or "?"
-            date = item.get("release_date") or item.get("first_air_date") or ""
-            table.add_row(str(i), title, (date or "")[:4], "Movie" if mtype == "movie" else "TV")
-        console.print(table)
-        attempts = 0
-        while True:
-            try:
-                choice = int(_prompt(f"{message} (enter number)", default="1"))
-                if 1 <= choice <= len(items):
-                    return items[choice - 1]
-                console.print(f"[red]Pick a number between 1 and {len(items)}.[/red]")
-            except ValueError:
-                console.print("[red]Invalid input. Enter a number.[/red]")
-            attempts += 1
-            if attempts >= 10:
-                console.print("[red]Too many invalid attempts.[/red]")
-                return None
 
 
 def _pick_with_arrows(items, title_key, subtitle_key, message):
@@ -941,8 +848,15 @@ def _play_with_menu(
 
     from .history import set_history as _set_history
 
-    def _save_history(ep):
-        _set_history(show.get("name", "?"), season_num, ep, scraper=scraper, translation=translation, quality=quality)
+    def _save_history(ep, played_scraper):
+        _set_history(
+            show.get("name", "?"),
+            season_num,
+            ep,
+            scraper=played_scraper or scraper,
+            translation=translation,
+            quality=quality,
+        )
 
     if ep_end is not None and ep_end > ep_start:
         if not download:
@@ -991,8 +905,9 @@ def _play_with_menu(
         return
 
     ep_num = ep_start
+    skipped_scrapers = []
     while True:
-        proc = _resolve_and_play(
+        proc, result, attempt_name = _resolve_and_play(
             show,
             season_num,
             ep_num,
@@ -1003,17 +918,19 @@ def _play_with_menu(
             info_only,
             download,
             translation=translation,
+            skip_scrapers=skipped_scrapers,
         )
 
         if proc is None or info_only or download:
             return
+        played = attempt_name if result else None
 
         try:
             proc.wait()
         except AttributeError:
             return
 
-        _save_history(ep_num)
+        _save_history(ep_num, played)
 
         console.print()
 
@@ -1022,6 +939,8 @@ def _play_with_menu(
             questionary.Choice(title="Previous episode", value="prev"),
             questionary.Choice(title="Replay", value="replay"),
         ]
+        if _next_scraper_name(skipped_scrapers + ([played] if played else []), scraper):
+            choices.append(questionary.Choice(title="Skip scraper", value="skip"))
         choices += [
             questionary.Choice(title="Change quality", value="quality"),
             questionary.Choice(title="Quit", value="quit"),
@@ -1039,32 +958,90 @@ def _play_with_menu(
         elif choice == "prev":
             ep_num = max(1, ep_num - 1)
             ep_name = f"S{season_num:02d}E{ep_num:02d}"
+        elif choice == "skip":
+            # Mark the scraper that just played as unusable and re-resolve with
+            # it excluded from the fallback chain. Replay does NOT exclude it,
+            # so re-watching still prefers the source that just worked.
+            if played:
+                skipped_scrapers.append(played)
+            continue
         elif choice == "replay":
             pass
         elif choice == "quality":
-            try:
-                quality = _select(
-                    "Quality",
-                    choices=["480p", "720p", "1080p", "best", "worst"],
-                    default=quality or "best",
-                )
-            except Exception:
-                quality = Prompt.ask("Quality (480p, 720p, 1080p, best, worst)", default=quality or "best")
+            quality = _choose_quality(result, quality)
 
 
-def _reject_non_english_audio(attempt_name, result):
-    """True when the resolved stream's English audio cannot be proven.
+def _effective_scraper_name(requested):
+    """Scraper to use, or None when an explicitly requested one no longer exists.
 
-    Anime is exempt: Japanese audio with English subs is expected there.
-    Unverifiable muxed streams are refused too: a silent fallback to Italian
-    audio (muxed sources carry no language metadata when their TS lacks
-    descriptors) is worse than no source at all.
-    """
-    if attempt_name in ("anime", "anikoto"):
-        return False
-    if not result.m3u8_url:
-        return False
-    return not english_audio_ok(result.m3u8_url, result.referer)
+    A config `default_scraper` that points at a removed scraper (e.g. the
+    retired webstream) silently falls back to the built-in default so existing
+    setups keep working. An explicit --scraper flag is never guessed: an
+    unknown name returns None and the caller errors."""
+    if requested:
+        return requested if get_scraper(requested) else None
+    default = load_config().get("default_scraper", "nova")
+    if get_scraper(default):
+        return default
+    return "nova"
+
+
+def _master_resolutions(m3u8_url, referer, timeout=6):
+    """Parse the qualities an m3u8 master actually offers.
+
+    Returns [(480, "480p"), (720, "720p"), ...] sorted ascending, or [] when
+    the URL is unreachable or is not a master playlist (single-rendition media
+    playlists and sources without renditions yield no resolutions)."""
+    try:
+        text = (
+            urlopen(
+                Request(
+                    m3u8_url,
+                    headers={"User-Agent": DEFAULT_UA, "Referer": referer or ""},
+                ),
+                timeout=timeout,
+            )
+            .read()
+            .decode("utf-8", "replace")
+        )
+    except Exception:
+        return []
+    heights = sorted({int(m) for m in re.findall(r"RESOLUTION=\d+x(\d+)", text)})
+    return [(h, f"{h}p") for h in heights]
+
+
+def _next_scraper_name(used, requested=None):
+    """Next scraper a skip would try after the `used` ones, or None when spent.
+
+    An explicit --scraper never auto-falls back, so once it (and its anime
+    partner, when applicable) has been tried, skip is hidden — mirroring the
+    fallback-chain rule in _resolve_and_play."""
+    remaining = [s["name"] for s in list_scrapers() if s["name"] not in used]
+    if not remaining:
+        return None
+    if requested:
+        if requested in ("anime", "anikoto"):
+            pair = "anikoto" if requested == "anime" else "anime"
+            return pair if pair in remaining else (requested if requested in remaining else None)
+        return None
+    return remaining[0]
+
+
+def _choose_quality(result, current):
+    """Menu of only the qualities the current stream offers (plus best/worst).
+
+    The old hardcoded list advertised 480p/720p for sources whose masters only
+    carry 1080p (e.g. dulo), letting users select a quality that does not
+    exist. The master playlist of the resolved stream defines the choices."""
+    options = ["best", "worst"]
+    for _height, name in _master_resolutions(result.m3u8_url, result.referer):
+        if name not in options:
+            options.append(name)
+    default = current if current in options else "best"
+    try:
+        return _select("Quality", choices=options, default=default)
+    except Exception:
+        return Prompt.ask(f"Quality ({', '.join(options)})", default=default)
 
 
 def _resolve_and_play(
@@ -1079,33 +1056,43 @@ def _resolve_and_play(
     download=False,
     translation=None,
     range_track_id=None,
+    skip_scrapers=None,
 ):
+    """Resolve and play one episode/movie, then return (proc, result, scraper_name).
+
+    `skip_scrapers` (list of names already tried this session) is removed from
+    the fallback chain so a "Skip scraper" menu choice really continues with
+    the remaining sources."""
     show_name = show.get("name", "?")
     show_id = show["id"]
 
     config = load_config()
-    scraper_name = scraper or config.get("default_scraper", "webstream")
-    scraper_instance = get_scraper(scraper_name)
-    if not scraper_instance:
+    scraper_name = _effective_scraper_name(scraper)
+    if not scraper_name:
         available = [s["name"] for s in list_scrapers()]
         _print_error(
-            f"Unknown scraper: [bold]{scraper_name}[/bold]",
+            f"Unknown scraper: [bold]{scraper}[/bold]",
             f"Available: {', '.join(available)}",
         )
-        return None
+        return (None, None, None)
 
     # Fallback chain: try the chosen scraper, then every other scraper.
     # Only auto-fallback when no scraper was explicitly requested. The anime
     # pair (anidb <-> anikoto) always falls back to each other: anidb is
     # rate-limited and anikoto's CDN hosts rotate, so a show the episode list
     # came from may still need the other source at resolve time.
-    all_names = [s["name"] for s in list_scrapers()]
+    excluded = set(skip_scrapers or ())
+    all_names = [s["name"] for s in list_scrapers() if s["name"] not in excluded]
     if scraper:
-        fallback_names = [scraper_name]
+        fallback_names = [n for n in all_names if n == scraper_name]
         if scraper_name in ("anime", "anikoto"):
-            fallback_names.append("anikoto" if scraper_name == "anime" else "anime")
+            pair = "anikoto" if scraper_name == "anime" else "anime"
+            if pair in all_names:
+                fallback_names.append(pair)
     else:
-        fallback_names = [scraper_name] + [n for n in all_names if n != scraper_name]
+        fallback_names = ([scraper_name] if scraper_name in all_names else []) + [
+            n for n in all_names if n != scraper_name
+        ]
 
     console.print()
 
@@ -1137,12 +1124,6 @@ def _resolve_and_play(
                     future = pool.submit(attempt.resolve, info)
                     result = future.result(timeout=RESOLVE_TIMEOUT)
             if result:
-                if _reject_non_english_audio(attempt_name, result):
-                    last_error = (
-                        f"Scraper [bold]{attempt_name}[/bold]: English audio could not be "
-                        f"verified (stream may be Italian) — refused."
-                    )
-                    continue
                 scraper_name = attempt_name
                 break
             last_error = f"Scraper [bold]{attempt_name}[/bold] returned nothing."
@@ -1156,11 +1137,11 @@ def _resolve_and_play(
             _print_error(last_error)
         else:
             _print_error(f"No streaming source found for {show_name} {ep_name}.")
-        return None
+        return (None, None, None)
 
     if not result:
         _print_error(f"Scraper [bold]{scraper_name}[/bold] returned nothing.")
-        return None
+        return (None, None, None)
 
     theme = get_theme()
     console.clear()
@@ -1180,8 +1161,8 @@ def _resolve_and_play(
             console.print(f"  [{theme['dim']}]Subs:[/{theme['dim']}] hidden (embedded tracks disabled)")
         else:
             console.print(f"  [{theme['dim']}]Subs:[/{theme['dim']}] none")
-        console.print(f"  [{theme['dim']}]URL:[/{theme['dim']}] {result.m3u8_url}")
-        return None
+            console.print(f"  [{theme['dim']}]URL:[/{theme['dim']}] {result.m3u8_url}")
+        return (None, result, scraper_name)
 
     if download:
         if range_track_id:
@@ -1214,27 +1195,31 @@ def _resolve_and_play(
             _track_update(track_id, status="error")
         except KeyboardInterrupt:
             raise
-        return None
+        return (None, result, scraper_name)
 
     player_choice = player or config.get("default_player", "auto")
     try:
         console.print(f"  [{theme['info']}]Opening in {player_choice.upper()}...[/{theme['info']}]")
-        return play(
-            result.m3u8_url,
-            title=result.title,
-            player=player_choice,
-            season=season_num,
-            episode=ep_num,
-            referer=result.referer,
-            subtitle_url=result.subtitle_url,
-            hide_subs=result.hide_subs,
+        return (
+            play(
+                result.m3u8_url,
+                title=result.title,
+                player=player_choice,
+                season=season_num,
+                episode=ep_num,
+                referer=result.referer,
+                subtitle_url=result.subtitle_url,
+                hide_subs=result.hide_subs,
+            ),
+            result,
+            scraper_name,
         )
     except PlayerNotFoundError as e:
         _print_error(str(e))
-        return None
+        return (None, result, scraper_name)
     except Exception as e:
         _print_error("Failed to launch player.", str(e))
-        return None
+        return (None, result, scraper_name)
 
 
 def _play_movie(show, scraper, player, quality, info_only, download=False):
@@ -1244,13 +1229,11 @@ def _play_movie(show, scraper, player, quality, info_only, download=False):
     show_name = show.get("title", "?")
     show_id = show["id"]
 
-    config = load_config()
-    scraper_name = scraper or config.get("default_scraper", "webstream")
-    scraper_instance = get_scraper(scraper_name)
-    if not scraper_instance:
+    scraper_name = _effective_scraper_name(scraper)
+    if not scraper_name:
         available = [s["name"] for s in list_scrapers()]
         _print_error(
-            f"Unknown scraper: [bold]{scraper_name}[/bold]",
+            f"Unknown scraper: [bold]{scraper}[/bold]",
             f"Available: {', '.join(available)}",
         )
         return
@@ -1258,10 +1241,11 @@ def _play_movie(show, scraper, player, quality, info_only, download=False):
     console.print()
 
     movie_show = {"name": show_name, "id": show_id, "title": show_name}
+    skipped_scrapers = []
     while True:
         # Pass the raw --scraper flag down so the fallback chain runs when no
         # explicit scraper was requested (same as the TV flow).
-        proc = _resolve_and_play(
+        proc, result, attempt_name = _resolve_and_play(
             movie_show,
             None,
             None,
@@ -1271,42 +1255,52 @@ def _play_movie(show, scraper, player, quality, info_only, download=False):
             quality,
             info_only,
             download,
+            skip_scrapers=skipped_scrapers,
         )
 
         if proc is None or info_only or download:
             return
+        played = attempt_name if result else None
 
         try:
             proc.wait()
         except AttributeError:
             return
 
-        _set_history(show_name, None, None, scraper=scraper, quality=quality)
+        _set_history(
+            show_name,
+            None,
+            None,
+            scraper=played or scraper,
+            quality=quality,
+        )
 
         console.print()
+        choices = [
+            questionary.Choice(title="Replay", value="replay"),
+        ]
+        if _next_scraper_name(skipped_scrapers + ([played] if played else []), scraper):
+            choices.append(questionary.Choice(title="Skip scraper", value="skip"))
+        choices += [
+            questionary.Choice(title="Change quality", value="quality"),
+            questionary.Choice(title="Quit", value="quit"),
+        ]
         try:
-            choice = _select(
-                "Options",
-                choices=[
-                    questionary.Choice(title="Replay", value="replay"),
-                    questionary.Choice(title="Change quality", value="quality"),
-                    questionary.Choice(title="Quit", value="quit"),
-                ],
-            )
+            choice = _select("Options", choices=choices)
         except Exception:
             return
 
         if not choice or choice == "quit":
             return
+        elif choice == "skip":
+            # Mark the scraper that just played as unusable and re-resolve with
+            # it excluded from the fallback chain. Replay does NOT exclude it,
+            # so re-watching still prefers the source that just worked.
+            if played:
+                skipped_scrapers.append(played)
+            continue
         elif choice == "quality":
-            try:
-                quality = _select(
-                    "Quality",
-                    choices=["480p", "720p", "1080p", "best", "worst"],
-                    default=quality or "best",
-                )
-            except Exception:
-                quality = Prompt.ask("Quality (480p, 720p, 1080p, best, worst)", default=quality or "best")
+            quality = _choose_quality(result, quality)
         # "replay" falls through and loops with the same quality.
 
 
@@ -2140,7 +2134,7 @@ def config_show():
     table.add_column("Value", style="white")
 
     table.add_row("TMDB API Key", masked or "[dim]not set[/dim]")
-    table.add_row("Default scraper", cfg.get("default_scraper", "webstream"))
+    table.add_row("Default scraper", cfg.get("default_scraper", "nova"))
     table.add_row("Default player", cfg.get("default_player", "auto"))
     table.add_row("Theme", cfg.get("theme", "cinnamon"))
 
@@ -2413,7 +2407,7 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                     console.print(f"  [dim]Only {tt} available[/dim]")
 
             movie_scraper = "anime" if anidb_id else "anikoto"
-            proc = _resolve_and_play(
+            proc, _movie_result, _movie_attempt = _resolve_and_play(
                 show_dict,
                 None,
                 1,
@@ -2425,21 +2419,6 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
                 download,
                 translation=tt,
             )
-            if proc is None and not info_only and not download:
-                tmdb_id = _anime_movie_tmdb_id(show_name, year=(show.get("startDate") or {}).get("year"))
-                if tmdb_id:
-                    _print_info("anidb has no direct stream — using [bold]webstream[/bold] for the movie.")
-                    proc = _resolve_and_play(
-                        {"name": show_name, "id": tmdb_id},
-                        None,
-                        None,
-                        show_name,
-                        "webstream",
-                        player,
-                        quality,
-                        info_only,
-                        download,
-                    )
             if proc is not None and not info_only and not download:
                 try:
                     proc.wait()
@@ -2520,86 +2499,6 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
             if outcome != _BACK:
                 return
             # ESC unwound out of the anime flow — re-show the AniList picker.
-
-
-def _anime_movie_tmdb_id(show_name, year=None):
-    """Best-effort lookup of a movie's TMDB id by title, for webstream fallback.
-
-    anidb only carries the anime's name, not its TMDB id, so we search TMDB
-    for the closest movie match and return its id. When the AniList year is
-    known it is used as a tie-breaker.
-
-    The keyless 2embed proxy (EmbedClient) returns the same real TMDB ids that
-    vixsrc/vidlink use, so it is safe to fall back to it when no TMDB API key
-    is configured — the returned id is genuine, not a guessed/renamed one. The
-    final safety net is webstream itself: it verifies the id against vixsrc's
-    playlist and falls back to vidlink, raising ScraperNoStreamError if neither
-    serves the film. We additionally keep the vixsrc API check below as a
-    pre-filter so we don't hand the player a dead id."""
-    try:
-        tmdb = _get_tmdb()
-        results = tmdb.search_movie(show_name).get("results", [])
-    except Exception:
-        results = []
-    if not results:
-        # Try a normalized title (drop collection suffixes) — vixsrc indexes the
-        # canonical TMDB entry, not the "...: The Movie" / " Movie" rename.
-        norm = _normalize_movie_title(show_name)
-        if norm and norm.lower() != show_name.lower():
-            try:
-                results = tmdb.search_movie(norm).get("results", [])
-            except Exception:
-                results = []
-    if not results:
-        return None
-    q = show_name.lower().strip()
-    nq = _normalize_movie_title(show_name).lower()
-    scored = []
-    for r in results:
-        title = (r.get("title") or r.get("name") or "").lower().strip()
-        if title != q and title != nq and q not in title and nq not in title and title not in q:
-            continue
-        score = 0
-        if title in (q, nq):
-            score = 3
-        elif title.startswith(q) or q.startswith(title):
-            score = 2
-        elif q in title or nq in title or title in q:
-            score = 1
-        ryear = (r.get("release_date") or "")[:4]
-        if year and ryear and str(year) == str(ryear):
-            score += 2
-        scored.append((score, r.get("popularity") or 0, r))
-    if not scored:
-        return None
-    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    # Return the best-scored TMDB id. Do NOT pre-filter against vixsrc's API:
-    # vixsrc's movie id space diverges from TMDB for many anime films (the top
-    # pick may 404 on vixsrc yet play fine via vidlink), and webstream already
-    # verifies the id end-to-end (vixsrc playlist + vidlink fallback) and raises
-    # ScraperNoStreamError if neither source serves it. Letting webstream do the
-    # verification keeps the correct film instead of falling back to a wrong one
-    # that merely happens to be indexed by vixsrc.
-    for _, _, r in scored:
-        mid = r.get("id")
-        if mid:
-            return mid
-    return None
-
-
-def _normalize_movie_title(name):
-    """Strip collection/rename suffixes so the canonical TMDB id is found.
-
-    e.g. "A Silent Voice: The Movie" -> "A Silent Voice". vixsrc indexes the
-    base title, not the renamed TMDB entry."""
-    import re
-
-    n = (name or "").strip()
-    n = re.sub(r"\s*:\s*the\s+movie$", "", n, flags=re.I)
-    n = re.sub(r"\s*:\s*the\s+motion\s+picture$", "", n, flags=re.I)
-    n = re.sub(r"\s*:\s*movie$", "", n, flags=re.I)
-    n = re.sub(r"\s+movie$", "", n, flags=re.I)
-    return n
 
 
 def _format_airing_time(airing_at):
@@ -3184,13 +3083,16 @@ def history_list(query):
                         show_id = results[0]["id"]
                 except Exception:
                     pass
+                resume_scraper = last.get("scraper") or load_config().get("default_scraper", "nova")
+                if not get_scraper(resume_scraper):
+                    resume_scraper = None
                 _play_with_menu(
                     {"name": show_name, "id": show_id},
                     last.get("season", 1),
                     resume_ep,
                     None,
                     "",
-                    last.get("scraper") or load_config().get("default_scraper", "webstream"),
+                    resume_scraper,
                     None,
                     last.get("quality"),
                     False,

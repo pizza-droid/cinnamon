@@ -10,10 +10,8 @@ from .cornclick import CornClickScraper
 from .dulo import DuloScraper
 from .nova import NovaScraper
 from .pressplayz import PressPlayzScraper
-from .webstream import WebStreamScraper
 
 _BUILTIN_SCRAPERS = [
-    WebStreamScraper,
     NovaScraper,
     DuloScraper,
     CornClickScraper,

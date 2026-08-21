@@ -74,9 +74,6 @@ class TMDBClient:
     def get_season_details(self, tv_id, season_number):
         return self._request(f"/tv/{tv_id}/season/{season_number}")
 
-    def get_episode_details(self, tv_id, season_number, episode_number):
-        return self._request(f"/tv/{tv_id}/season/{season_number}/episode/{episode_number}")
-
     def search_movie(self, query):
         return self._request("/search/movie", {"query": query})
 

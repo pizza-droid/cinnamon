@@ -67,7 +67,7 @@ class _FakeResult:
 
 
 class _FakeScraper:
-    name = "webstream"
+    name = "nova"
     description = "fake"
 
     def search(self, q):
@@ -80,7 +80,7 @@ class _FakeScraper:
 def _install_fakes():
     c._get_tmdb = lambda: _FakeTMDB()
     c.get_scraper = lambda name: _FakeScraper()
-    c.list_scrapers = lambda: [{"name": "webstream", "description": "fake", "builtin": True}]
+    c.list_scrapers = lambda: [{"name": "nova", "description": "fake", "builtin": True}]
     c.play = lambda *a, **k: _Proc()
     c.download_video = lambda *a, **k: None
     c.ytdlp_install_hint = lambda: "python -m pip install yt-dlp"
@@ -163,14 +163,14 @@ def test_watch_movie_fallback_chain():
     from cinnamon.errors import ScraperNoStreamError
 
     class _Fail:
-        name = "webstream"
+        name = "nova"
         description = "fake failing"
 
         def search(self, q):
             return []
 
         def resolve(self, info):
-            raise ScraperNoStreamError("webstream", "No HTTP stream found for X")
+            raise ScraperNoStreamError("nova", "No HTTP stream found for X")
 
     class _Good:
         name = "dulo"
@@ -183,7 +183,7 @@ def test_watch_movie_fallback_chain():
             return _FakeResult(title=f"{info.get('show', '?')} (Auto)")
 
     def gs(name):
-        if name == "webstream":
+        if name == "nova":
             return _Fail()
         if name == "dulo":
             return _Good()
@@ -194,13 +194,13 @@ def test_watch_movie_fallback_chain():
         _install_fakes()
         c.get_scraper = gs
         c.list_scrapers = lambda: [
-            {"name": "webstream", "description": "f", "builtin": True},
+            {"name": "nova", "description": "f", "builtin": True},
             {"name": "dulo", "description": "g", "builtin": True},
         ]
         r = CliRunner().invoke(c.cli, ["watch", "--id", "10", "-t", "movie", "--info-only"], input="")
         assert r.exit_code == 0, r.output
         assert "Stream ready" in r.output, r.output
-        print("[ ok ] movie fallback chain (webstream fails -> dulo)")
+        print("[ ok ] movie fallback chain (default nova fails -> dulo)")
     finally:
         c._get_tmdb, c.get_scraper, c.list_scrapers = old
 
@@ -541,7 +541,6 @@ def test_cornclick_resolve_unpacks_proxy():
     )
     res = sc.CornClickScraper().resolve({"show": "Inception", "tv_id": 27205, "media_type": "movie"})
     assert res.m3u8_url == "https://cdn.cc/master.m3u8", res.m3u8_url
-    assert res.headers.get("Referer") == "https://nextgencloudfabric.com/"
 
 
 def test_cornclick_no_sources():
@@ -561,24 +560,6 @@ def test_cornclick_no_sources():
         pass
 
 
-_MASTER_ENG = (
-    "#EXTM3U\n"
-    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English [CC]",LANGUAGE="eng",'
-    'URI="https://cdn.example/subs/cc.m3u8"\n'
-    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="eng",'
-    'URI="https://cdn.example/subs/eng.m3u8"\n'
-    "#EXT-X-VERSION:3"
-)
-_MASTER_ENG_AUDIO = (
-    "#EXTM3U\n"
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Italian",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO,'
-    'LANGUAGE="ita",URI="https://cdn.example/a/ita.m3u8"\n'
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,'
-    'LANGUAGE="eng",URI="https://cdn.example/a/eng.m3u8"\n'
-    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="eng",'
-    'URI="https://cdn.example/subs/eng.m3u8"\n'
-    "#EXT-X-VERSION:3"
-)
 _MASTER_ITA = (
     "#EXTM3U\n"
     '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Italiano",DEFAULT=YES,LANGUAGE="ita",'
@@ -595,145 +576,6 @@ _MASTER_ITA_AUDIO = (
     'URI="https://cdn.example/subs/eng.m3u8"\n'
     "#EXT-X-VERSION:3"
 )
-_VIDLINK_STREAM = _json.dumps(
-    {
-        "stream": {
-            "alternates": {"dash": {"playlist": "https://cdn.example/dash/manifest.mpd"}},
-            "captions": [
-                {"language": "ita", "url": "https://cdn.example/subs/ita.vtt"},
-                {"language": "eng", "url": "https://cdn.example/subs/eng.vtt"},
-            ],
-        }
-    }
-)
-
-
-class _WebRecSession(_FakeSession):
-    """Records requested URLs; serves the given vixsrc master and its
-    English subtitle playlist."""
-
-    def __init__(self):
-        super().__init__()
-        self.requested = []
-
-    def get(self, url, **kw):
-        self.requested.append(url)
-        if url.startswith("https://play.example/"):
-            return _Resp(self.master)
-        if url.startswith("https://cdn.example/subs/"):
-            return _Resp("#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:3472,\nhttps://cdn.example/subs/eng.vtt\n")
-        return super().get(url, **kw)
-
-
-def _webstream_resolve(master=_MASTER_ENG, vixsrc_ok=True, movie=False):
-    import cinnamon.scrapers.webstream as sw
-
-    fake = _WebRecSession()
-    fake.master = master
-    routes = {
-        "https://vixsrc.to/api/": _json.dumps({"src": "/embed/tv/xyz" if not movie else "/embed/movie/xyz"}),
-        "https://vixsrc.to/embed/": (
-            'var data = {"token":"tok","expires":"12345", url: "https://play.example/master.m3u8"};'
-        ),
-        "https://vidlink.pro/api/b/": _VIDLINK_STREAM,
-    }
-    if not vixsrc_ok:
-        routes["https://vixsrc.to/api/"] = _json.dumps({"src": None})
-    fake.routes = routes
-    sw.requests.Session = lambda: fake
-    info = {"show": "BB", "tv_id": 1396, "season": 1, "episode": 1}
-    if movie:
-        info = {"show": "Inception", "tv_id": 27205, "media_type": "movie"}
-    return sw.WebStreamScraper().resolve(info), fake
-
-
-def test_webstream_english_only():
-    """webstream must only ever request/pass English: every vixsrc URL
-    carries lang=en, vidlink pins audio=eng&subLang=eng, and the English
-    subtitle track is the plain dialogue one, never a [CC] duplicate."""
-    import cinnamon.scrapers.webstream as sw
-
-    # vixsrc with English tracks -> vixsrc video + its own English VTT
-    res, fake = _webstream_resolve()
-    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
-    assert "lang=en" in res.m3u8_url, res.m3u8_url
-    assert res.subtitle_url == "https://cdn.example/subs/eng.vtt", res.subtitle_url
-    assert res.hide_subs is False
-    assert not any(u.startswith("https://vidlink.pro") for u in fake.requested), "vidlink must not be consulted"
-    for url in fake.requested:
-        if "cdn.example/subs" in url:
-            continue  # the English subtitle track itself carries no lang pin
-        assert "lang=en" in url or "audio=eng" in url, f"non-English request: {url}"
-
-    # vixsrc dead -> vidlink video, no captions (third-party subs are never used)
-    res, fake = _webstream_resolve(vixsrc_ok=False)
-    assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd", res.m3u8_url
-    assert res.subtitle_url is None
-    assert res.hide_subs is False
-    for url in fake.requested:
-        assert "lang=en" in url or "audio=eng" in url, f"non-English request: {url}"
-    assert any("audio=eng" in u and "subLang=eng" in u for u in fake.requested), "vidlink must pin audio=eng"
-    assert all("ita" not in u for u in fake.requested), f"Italian URL requested: {fake.requested}"
-
-    assert sw._vixsrc_english_sub_url(_MASTER_ENG) == "https://cdn.example/subs/eng.m3u8", "must prefer non-CC track"
-    assert sw._vixsrc_english_sub_url(_MASTER_ITA) is None
-    cc_only = '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English [CC]",LANGUAGE="ENG",URI="cc.m3u8"'
-    assert sw._vixsrc_english_sub_url(cc_only) == "cc.m3u8"
-
-    fake = _WebRecSession()
-    assert sw._vixsrc_sub_vtt_url(fake, "https://cdn.example/subs/eng.m3u8") == "https://cdn.example/subs/eng.vtt"
-    fake.routes = {"https://down.example/nope": "#EXTM3U\n#EXT-X-VERSION:3"}
-    assert sw._vixsrc_sub_vtt_url(fake, "https://down.example/nope") is None
-
-
-def test_webstream_subtitle_pairing():
-    """vixsrc streams are rejected unless English audio is on the table, so
-    an Italian rendition can never reach the player:
-    - muxed audio + English subs -> vixsrc + its own English VTT
-    - muxed audio + only Italian subs -> rejected -> vidlink fallback
-    - audio group with Italian as default -> rejected -> vidlink fallback
-    - audio group, English default -> vixsrc + English VTT"""
-    import cinnamon.scrapers.webstream as sw
-
-    # muxed audio (no audio group) + English subs -> vixsrc + English VTT
-    res, _ = _webstream_resolve()
-    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
-    assert res.subtitle_url == "https://cdn.example/subs/eng.vtt", res.subtitle_url
-    assert res.hide_subs is False
-
-    # audio group with English as default -> vixsrc + English VTT
-    res, _ = _webstream_resolve(master=_MASTER_ENG_AUDIO)
-    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
-    assert res.subtitle_url == "https://cdn.example/subs/eng.vtt", res.subtitle_url
-    assert res.hide_subs is False
-
-    # muxed audio + only Italian subs -> rejected, vidlink fallback
-    res, _ = _webstream_resolve(master=_MASTER_ITA)
-    assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd", res.m3u8_url
-    assert res.subtitle_url is None
-
-    # audio group with Italian as default -> rejected, vidlink fallback
-    res, _ = _webstream_resolve(master=_MASTER_ITA_AUDIO)
-    assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd", res.m3u8_url
-    assert res.subtitle_url is None
-
-    # movie path follows the same rules
-    res, _ = _webstream_resolve(master=_MASTER_ENG_AUDIO, movie=True)
-    assert res.m3u8_url.startswith("https://play.example/master.m3u8?"), res.m3u8_url
-    assert res.subtitle_url == "https://cdn.example/subs/eng.vtt", res.subtitle_url
-
-    res, _ = _webstream_resolve(master=_MASTER_ITA, movie=True)
-    assert res.m3u8_url == "https://cdn.example/dash/manifest.mpd", res.m3u8_url
-    assert res.subtitle_url is None
-
-    assert sw._vixsrc_audio_ok(_MASTER_ENG) is True
-    assert sw._vixsrc_audio_ok(_MASTER_ENG_AUDIO) is True
-    assert sw._vixsrc_audio_ok(_MASTER_ITA) is False
-    assert sw._vixsrc_audio_ok(_MASTER_ITA_AUDIO) is False
-    ita_only_audio = (
-        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Italiano",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE="ita",URI="i.m3u8"'
-    )
-    assert sw._vixsrc_audio_ok(ita_only_audio) is False
 
 
 def test_player_mpv_subtitle_flags():
@@ -932,7 +774,9 @@ def test_player_vlc_flags():
 
 def test_download_video_english_flags():
     """Downloads must pin English audio + subs so yt-dlp never muxes the
-    Italian-first tracks from the playlist."""
+    Italian-first tracks from the playlist. The audio pin is a format selector
+    because --audio-langs no longer exists in modern yt-dlp (it makes the
+    whole command exit 2 with 'no such option')."""
     import cinnamon.player as sp
 
     orig_path, orig_popen = sp._ytdlp_path, sp.subprocess.Popen
@@ -954,11 +798,44 @@ def test_download_video_english_flags():
     try:
         sp.download_video("https://x/master.m3u8", title="Test", referer="https://ref/")
         joined = " ".join(captured["cmd"])
-        assert "--audio-lang eng" in joined
+        assert "-f bv+ba[language^=en]/bv+ba/b" in joined, joined
+        assert "--audio-lang" not in joined, joined
         assert "--sub-langs en.*" in joined
         assert "--embed-subs" in joined
         assert "--no-playlist" in joined
         assert "--referer https://ref/" in joined
+    finally:
+        sp._ytdlp_path, sp.subprocess.Popen = orig_path, orig_popen
+
+
+def test_download_video_usage_error_surfaced():
+    """yt-dlp usage errors ('yt-dlp: error: no such option...') must appear in
+    the failure message, not a bare 'exit code 2'."""
+    import cinnamon.player as sp
+    from cinnamon.errors import PlayerLaunchError
+
+    orig_path, orig_popen = sp._ytdlp_path, sp.subprocess.Popen
+
+    class _FakeStdout:
+        def __iter__(self):
+            return iter(["yt-dlp: error: no such option: --audio-lang\n"])
+
+    class _FakeProc:
+        returncode = 2
+        stdout = _FakeStdout()
+
+        def wait(self):
+            return 0
+
+    sp._ytdlp_path = lambda: "/usr/bin/yt-dlp"
+    sp.subprocess.Popen = lambda cmd, **kw: _FakeProc()
+    try:
+        try:
+            sp.download_video("https://x/master.m3u8", title="Test")
+            raise AssertionError("expected PlayerLaunchError")
+        except PlayerLaunchError as e:
+            assert "no such option" in str(e), e
+        print("[ ok ] yt-dlp usage errors surface in the failure message")
     finally:
         sp._ytdlp_path, sp.subprocess.Popen = orig_path, orig_popen
 
@@ -1051,12 +928,6 @@ _MPD_ITA = (
     '<AdaptationSet mimeType="video/mp4" contentType="video">'
     '<Representation id="v" codecs="avc1" bandwidth="1000000"/></AdaptationSet></Period></MPD>'
 )
-_ITA_ONLY_AUDIO = (
-    "#EXTM3U\n"
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Italian",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,'
-    'LANGUAGE="ita",URI="https://cdn.example/a/ita.m3u8"\n'
-    "#EXT-X-VERSION:3"
-)
 
 
 def test_audio_group_and_mpd():
@@ -1140,76 +1011,305 @@ def test_audio_probe_fail_closed():
     print("[ ok ] audio probe: unverifiable streams fail closed")
 
 
-def test_audio_chain_rejection():
-    """A resolved stream whose English audio cannot be proven is rejected and
-    the fallback chain continues; the final Source reflects the winner."""
-    import cinnamon.scrapers.audio as sa
+def test_config_default_scraper_falls_back():
+    """A config default_scraper naming a removed scraper (webstream) must fall
+    back to a registered one instead of erroring with 'Unknown scraper'."""
+    import time
 
-    class _Italian:
-        name = "webstream"
-        description = "fake ita"
-
-        def search(self, q):
-            return []
-
-        def resolve(self, info):
-            return _FakeResult(title="ITA", url="https://ita.example/master.m3u8")
-
-    class _Unverifiable:
+    class _Nova:
         name = "nova"
-        description = "fake muxed"
+        description = "fake"
 
         def search(self, q):
             return []
 
         def resolve(self, info):
-            return _FakeResult(title="MUXED", url="https://mux.example/master.m3u8")
-
-    class _Good:
-        name = "dulo"
-        description = "fake good"
-
-        def search(self, q):
-            return []
-
-        def resolve(self, info):
-            return _FakeResult(title="ENG", url="https://eng.example/master.m3u8")
+            return _FakeResult(title="NOVA", url="https://nova.example/master.m3u8")
 
     def gs(name):
-        if name == "webstream":
-            return _Italian()
         if name == "nova":
-            return _Unverifiable()
-        if name == "dulo":
-            return _Good()
+            return _Nova()
         return None
 
-    sa.requests.Session = _audio_fake(
-        {
-            "https://ita.example/master.m3u8": _ITA_ONLY_AUDIO,
-            "https://mux.example/master.m3u8": _MUXED_MASTER,
-            "https://eng.example/master.m3u8": _MASTER_ENG_AUDIO,
+    old = (c._get_tmdb, c.get_scraper, c.list_scrapers, c.load_config, c._UPDATE_CHECKED)
+    try:
+        _install_fakes()
+        c.get_scraper = gs
+        c.list_scrapers = lambda: [{"name": "nova", "description": "n", "builtin": True}]
+        c.load_config = lambda: {
+            "tmdb_api_key": "fakekey",
+            "default_scraper": "webstream",
+            "default_player": "auto",
+            "theme": "cinnamon",
+            "history_enabled": True,
+            "scrapers": {},
+            "_update_check": time.time() + 86400,
         }
+        c._UPDATE_CHECKED = False
+        r = CliRunner().invoke(c.cli, ["watch", "--id", "10", "-t", "movie", "--info-only"], input="")
+        assert r.exit_code == 0, r.output
+        assert "Stream ready" in r.output, r.output
+        assert "Source: nova" in r.output, r.output
+        assert "Unknown scraper" not in r.output, r.output
+        print("[ ok ] dead config default_scraper falls back instead of erroring")
+    finally:
+        c._get_tmdb, c.get_scraper, c.list_scrapers, c.load_config, c._UPDATE_CHECKED = old
+
+
+def test_proxy_origin_header_policy():
+    """The referer proxy must send Origin only when _wants_origin says so:
+    nova's edge 403s every request carrying a cross-origin Origin header
+    ('forbidden origin' — the mpv-opens-and-immediately-closes bug), while
+    Referer is always forwarded. _wants_origin is host-based and only the
+    vixsrc/vidlink family needs Origin."""
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import cinnamon.player as sp
+
+    seen = {}
+
+    class _Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen[self.path] = {k.lower(): v for k, v in self.headers.items()}
+            body = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv0.m3u8\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    orig_wants = sp._wants_origin
+    try:
+        up = f"http://127.0.0.1:{port}/master.m3u8"
+        for label, want_origin in (("nova", False), ("dulo", False), ("vixsrc", True)):
+            seen.clear()
+            sp._wants_origin = lambda url: want_origin
+            proxy = sp._referer_proxy_url(up, f"https://{label}.example/", audio_eng_only=True)
+            with urllib.request.urlopen(urllib.request.Request(proxy), timeout=15) as resp:
+                resp.read()
+            hdrs = seen.get("/master.m3u8", {})
+            assert ("origin" in hdrs) == want_origin, (label, hdrs)
+            assert hdrs.get("referer") == f"https://{label}.example/", (label, hdrs)
+            assert hdrs.get("user-agent"), (label, hdrs)
+        print("[ ok ] proxy sends Origin only when _wants_origin; Referer always")
+    finally:
+        sp._wants_origin = orig_wants
+        srv.shutdown()
+
+
+def test_wants_origin_hosts():
+    """_wants_origin must match only the vixsrc/vidlink family; nova/dulo/
+    cornclick/pressplayz edges must never receive an Origin header."""
+    import cinnamon.player as sp
+
+    for url in (
+        "https://vixsrc.to/playlist/1?token=x",
+        "https://sc-u5-01.vix-content.net/hls/1/master.m3u8",
+        "https://vidlink.pro/api/e/1",
+        "https://bcdn.example/stream/1",
+        "https://stormvv.example/hls/1.m3u8",
+    ):
+        assert sp._wants_origin(url), url
+    for url in (
+        "https://nova-edge-417f86970979.builder-417.workers.dev/mpd/token",
+        "https://nova-edge-8b5697ade92c.cookiedough.workers.dev/mpd/token",
+        "https://vidapi-sabrina-proxy.welikewater.workers.dev/v/token",
+        "https://onlinevisibilitysystem.site/qHjc679HE/pl/token",
+        "https://cdn.vidspark.to/hls/1.m3u8",
+        "https://anikoto.example/stream/1.m3u8",
+    ):
+        assert not sp._wants_origin(url), url
+    print("[ ok ] _wants_origin matches only the vixsrc/vidlink family")
+
+
+def test_master_resolutions_parse():
+    """_master_resolutions must report only the heights a master playlist
+    actually advertises; media playlists and unreachable URLs yield []."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/master.m3u8":
+                body = (
+                    b"#EXTM3U\n"
+                    b"#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n360.m3u8\n"
+                    b"#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\n720.m3u8\n"
+                    b"#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n1080.m3u8\n"
+                )
+            elif self.path == "/media.m3u8":
+                body = b"#EXTM3U\n#EXTINF:5.0,\nseg1.ts\n"
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        assert c._master_resolutions(f"{base}/master.m3u8", f"{base}/") == [
+            (360, "360p"),
+            (720, "720p"),
+            (1080, "1080p"),
+        ], c._master_resolutions(f"{base}/master.m3u8", f"{base}/")
+        assert c._master_resolutions(f"{base}/media.m3u8", f"{base}/") == []
+        assert c._master_resolutions(f"{base}/404.m3u8", f"{base}/") == []
+        print("[ ok ] _master_resolutions parses only advertised qualities")
+    finally:
+        srv.shutdown()
+
+
+def test_next_scraper_name():
+    """Skip chain: exclude tried scrapers, and return None once all are
+    exhausted. An explicit --scraper never auto-falls back, so skip is hidden
+    once it (and its anime partner, when applicable) has been tried."""
+    names = ["nova", "dulo", "cornclick", "pressplayz", "anime", "anikoto"]
+    old = c.list_scrapers
+    try:
+        c.list_scrapers = lambda: [{"name": n, "description": n, "builtin": True} for n in names]
+        assert c._next_scraper_name([]) == "nova"
+        assert c._next_scraper_name(["nova"]) == "dulo"
+        assert c._next_scraper_name(["nova", "dulo", "cornclick", "pressplayz"]) == "anime"
+        assert c._next_scraper_name(names) is None
+        # Explicit --scraper only falls back to its anime partner.
+        assert c._next_scraper_name(["nova"], "nova") is None
+        assert c._next_scraper_name(["anime"], "anime") == "anikoto"
+        assert c._next_scraper_name(["anime", "anikoto"], "anime") is None
+        assert c._next_scraper_name(["anikoto"], "anime") == "anime"
+        print("[ ok ] skip chain excludes used scrapers and keeps the anime pair")
+    finally:
+        c.list_scrapers = old
+
+
+def test_choose_quality_only_real():
+    """The quality menu must offer only qualities the resolved stream's master
+    advertises (plus best/worst) — no more hardcoded 480p/720p for sources
+    whose masters only carry 1080p (the dulo case)."""
+    from cinnamon.scrapers.base import ScraperResult
+
+    picked = []
+
+    def fake_select(prompt, choices, default=None):
+        picked.append((prompt, list(choices), default))
+        return "best"
+
+    old = (c._master_resolutions, c._select)
+    try:
+        c._master_resolutions = lambda url, referer: [(1080, "1080p")]
+        c._select = fake_select
+        res = ScraperResult(
+            title="x",
+            m3u8_url="https://example/master.m3u8",
+            referer="https://example/",
+        )
+        assert c._choose_quality(res, None) == "best"
+        assert picked == [("Quality", ["best", "worst", "1080p"], "best")], picked
+        assert c._choose_quality(res, "480p") == "best"
+        assert c._choose_quality(res, "1080p") == "best"
+        print("[ ok ] quality menu offers only real qualities (no phantom 480p)")
+    finally:
+        c._master_resolutions, c._select = old
+
+
+def test_post_play_menu_skip_and_quality():
+    """The post-play menu loop: 'Skip scraper' re-resolves with the played
+    scraper excluded from the fallback chain (nova fails -> dulo -> skip ->
+    cornclick), the quality menu offers only real qualities, Replay still
+    prefers the worked source, and Quit exits."""
+    from cinnamon.errors import ScraperNoStreamError
+
+    class _Fail:
+        name = "nova"
+        description = "fake failing"
+
+        def search(self, q):
+            return []
+
+        def resolve(self, info):
+            resolves.append(self.name)
+            raise ScraperNoStreamError("nova", "No HTTP stream found for X")
+
+    class _Good:
+        def __init__(self, name):
+            self.name = name
+            self.description = f"fake {name}"
+
+        def search(self, q):
+            return []
+
+        def resolve(self, info):
+            resolves.append(self.name)
+            return _FakeResult(title=f"{info.get('show', '?')} ({self.name})")
+
+    resolves = []
+    plays = []
+
+    def gs(name):
+        if name == "nova":
+            return _Fail()
+        if name in ("dulo", "cornclick"):
+            return _Good(name)
+        return None
+
+    def fake_select(prompt, choices, default=None):
+        return next(picks)
+
+    picks = iter(["skip", "quality", "best", "quit"])
+    old = (
+        c._get_tmdb,
+        c.get_scraper,
+        c.list_scrapers,
+        c._master_resolutions,
+        c._select,
+        c.play,
     )
-    old = (c._get_tmdb, c.get_scraper, c.list_scrapers, c.english_audio_ok)
     try:
         _install_fakes()
         c.get_scraper = gs
         c.list_scrapers = lambda: [
-            {"name": "webstream", "description": "f", "builtin": True},
-            {"name": "nova", "description": "m", "builtin": True},
+            {"name": "nova", "description": "f", "builtin": True},
             {"name": "dulo", "description": "g", "builtin": True},
+            {"name": "cornclick", "description": "h", "builtin": True},
         ]
-        c.english_audio_ok = sa.english_audio_ok
-        r = CliRunner().invoke(c.cli, ["watch", "--id", "10", "-t", "movie", "--info-only"], input="")
-        assert r.exit_code == 0, r.output
-        assert "Stream ready" in r.output, r.output
-        assert "Source: dulo" in r.output, r.output
-        assert "Source: webstream" not in r.output, r.output
-        assert "Source: nova" not in r.output, r.output
-        print("[ ok ] resolve chain rejects Italian + unverifiable audio -> next scraper")
+        c._master_resolutions = lambda url, referer: []
+        c._select = fake_select
+        c.play = lambda *a, **k: (plays.append(a), _Proc())[1]
+
+        # drive the movie flow: resolve(play) -> menu skip -> resolve(play)
+        # -> menu quality -> menu quit
+        c._play_movie({"name": "The Movie", "id": 10, "title": "The Movie"}, None, None, None, False)
+        assert plays and len(plays) == 3, plays
+        # nova fails first each round; dulo plays, gets skipped, so the second
+        # and third rounds land on cornclick.
+        assert resolves == ["nova", "dulo", "nova", "cornclick", "nova", "cornclick"], resolves
+        print("[ ok ] post-play menu: skip moves to next scraper, replay keeps it, quit exits")
     finally:
-        c._get_tmdb, c.get_scraper, c.list_scrapers, c.english_audio_ok = old
+        (
+            c._get_tmdb,
+            c.get_scraper,
+            c.list_scrapers,
+            c._master_resolutions,
+            c._select,
+            c.play,
+        ) = old
 
 
 def test_termux_conf_strips_sub_auto_all():
@@ -1348,18 +1448,23 @@ def main():
     test_pressplayz_not_encoded()
     test_cornclick_resolve_unpacks_proxy()
     test_cornclick_no_sources()
-    test_webstream_english_only()
-    test_webstream_subtitle_pairing()
     test_player_mpv_subtitle_flags()
     test_player_strip_embedded_subtitles()
     test_player_audio_eng_only()
     test_player_inject_sub_track()
     test_player_vlc_flags()
     test_download_video_english_flags()
+    test_download_video_usage_error_surfaced()
     test_audio_group_and_mpd()
     test_audio_muxed_ts()
     test_audio_probe_fail_closed()
-    test_audio_chain_rejection()
+    test_config_default_scraper_falls_back()
+    test_proxy_origin_header_policy()
+    test_wants_origin_hosts()
+    test_master_resolutions_parse()
+    test_next_scraper_name()
+    test_choose_quality_only_real()
+    test_post_play_menu_skip_and_quality()
     test_termux_conf_strips_sub_auto_all()
     test_download_subtitle_vtt_extension()
     test_info_only()

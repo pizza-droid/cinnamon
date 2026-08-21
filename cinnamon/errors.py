@@ -70,35 +70,11 @@ class ScraperError(CinnamonError):
     """Base for scraper errors."""
 
 
-class ScraperNotFoundError(ScraperError):
-    def __init__(self, name, available=None):
-        msg = f"Scraper [bold]{name}[/bold] not found."
-        if available:
-            msg += f"\n  Available: {', '.join(available)}"
-        super().__init__(msg)
-
-
 class ScraperNetworkError(ScraperError):
     def __init__(self, scraper, cause=None):
         msg = f"Network error in scraper [bold]{scraper}[/bold]."
         if cause:
             msg += f"\n  Details: {cause}"
-        super().__init__(msg)
-
-
-class ScraperAuthError(ScraperError):
-    def __init__(self, scraper):
-        super().__init__(
-            f"Scraper [bold]{scraper}[/bold] requires authentication.\n"
-            f"  Configure it via [bold]cinnamon config scraper {scraper} --key ...[/bold]"
-        )
-
-
-class ScraperRateLimitError(ScraperError):
-    def __init__(self, scraper, retry_after=None):
-        msg = f"Scraper [bold]{scraper}[/bold] is rate-limited."
-        if retry_after:
-            msg += f" Retry in {retry_after}s."
         super().__init__(msg)
 
 

@@ -24,7 +24,7 @@ SCRAPERS_DIR = CONFIG_DIR / "scrapers"
 
 DEFAULTS = {
     "tmdb_api_key": "",
-    "default_scraper": "webstream",
+    "default_scraper": "nova",
     "default_player": "auto",
     "theme": "cinnamon",
     "history_enabled": True,

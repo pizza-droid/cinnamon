@@ -5,7 +5,7 @@ Watch TV shows, movies, and anime from your terminal. Search, pick a title, and 
 [![version](https://img.shields.io/pypi/v/cinnamon-cli)](https://pypi.org/project/cinnamon-cli/)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](#)
 [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-green)](#)
-[![Platform](https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20linux%20%7C%20termux-lightgrey)](#)
+[![Platform](https://img.shields.io/badge/platform-windows%20%7C%20linux%20%7C%20termux-lightgrey)](#)
 
 ## Quick start
 
@@ -87,6 +87,8 @@ cinnamon search "Breaking Bad" -d -e 1-5
 | `cinnamon search <query>` | Find a show, pick an episode, watch it |
 | `cinnamon watch --id 123 -s 2 -e 5` | Go straight to S2E5 without menus |
 | `cinnamon play <url>` (or `play-url`) | Play any m3u8/mp4 link |
+| `cinnamon download list` | Show tracked downloads and clean up completed/failed ones |
+| `cinnamon schedule` | Show this week's trending TV shows and movies (requires a TMDB key) |
 | `cinnamon resume` | Continue an interrupted download |
 | `cinnamon history` | Show watch history |
 | `cinnamon history <query>` | Show episodes played for a show and continue from next |
@@ -120,13 +122,12 @@ cinnamon search "Breaking Bad" -d -e 1-5
 
 | Name | For |
 |---|---|
-| `webstream` | TV shows & movies from vixsrc.to and vidlink.pro (HLS) |
+| `nova` | TV shows & movies from novahd.cc (direct CDN HLS + subtitles) |
+| `dulo` | TV shows & movies from dulo.cx (own Cloudflare worker CDN, HLS) |
+| `cornclick` | TV shows & movies from cornclick.com (direct HLS via CDN proxy) |
+| `pressplayz` | TV shows & movies from vidspark.to (pressplayz's main server; limited catalog) |
 | `anime` | Anime from anidb.app (HLS, sub & dub) |
 | `anikoto` | Anime from anikototv.to (HLS, sub & dub, auto-fallback for anime) |
-| `dulo` | TV shows & movies from dulo.cx (own Cloudflare worker CDN, HLS) |
-| `nova` | TV shows & movies from novahd.cc (direct CDN HLS + subtitles) |
-| `pressplayz` | TV shows & movies from vidspark.to (pressplayz's main server; limited catalog) |
-| `cornclick` | TV shows & movies from cornclick.com (direct HLS via CDN proxy) |
 
 ---
 
@@ -136,8 +137,11 @@ Settings are stored in `~/.config/cinnamon/config.json` (Linux/macOS/Termux) or 
 
 ```bash
 cinnamon config default-player mpv
-cinnamon config default-scraper webstream
+cinnamon config default-scraper nova
 cinnamon config set-api-key YOUR_KEY
+cinnamon config show-api-key
+cinnamon config scraper <name> set <key> <value>
+cinnamon config scraper <name> show
 ```
 
 ---

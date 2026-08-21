@@ -187,6 +187,22 @@ def _termux_ensure_mpv_conf():
         pass
 
 
+def _play_log(line):
+    """Append one line to the playback trace log (~/.config/cinnamon/play.log).
+
+    Records the am start command and every URL the player fetches through the
+    local proxy. Used to verify which renditions (audio/subtitle) the player
+    actually requested — vixsrc's Italian audio track is only reachable via
+    its rendition URL, so the log shows at a glance which language played."""
+    try:
+        path = os.path.join(os.path.expanduser("~"), ".config", "cinnamon", "play.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
 def _termux_open(url, app, referer=None, subtitle_url=None, hide_subs=False):
     """Launch an Android media app via an explicit `am start` VIEW intent.
 
@@ -224,6 +240,7 @@ def _termux_open(url, app, referer=None, subtitle_url=None, hide_subs=False):
         )
 
     cmd = f'am start --user 0 -a android.intent.action.VIEW -d "{url}" -n {comp}'
+    _play_log(f"AM: {cmd}\n")
     try:
         return subprocess.Popen(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as e:
@@ -277,6 +294,18 @@ def _inject_sub_track(body, sub_uri):
     return "\n".join(out)
 
 
+_ORIGIN_HOSTS = ("vixsrc", "vix-content", "vidlink", "stormvv", "bcdn")
+
+
+def _wants_origin(target_url):
+    """True for the vixsrc/vidlink family, whose segment hosts reject
+    hotlinks lacking an Origin header. Every other CDN either ignores it or
+    — like nova's edge — refuses any request that carries a cross-origin
+    Origin (403 'forbidden origin')."""
+    low = target_url.lower()
+    return any(h in low for h in _ORIGIN_HOSTS)
+
+
 def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_only=False, sub_text=None):
     """Desktop equivalent of the Termux proxy — but HLS/DASH aware.
 
@@ -301,7 +330,8 @@ def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_onl
     headers = {"User-Agent": DEFAULT_UA}
     if referer:
         headers["Referer"] = referer
-        headers["Origin"] = referer
+        if _wants_origin(target_url):
+            headers["Origin"] = referer
 
     def _enc(u):
         return base64.urlsafe_b64encode(u.encode()).decode()
@@ -354,6 +384,7 @@ def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_onl
 
         def do_GET(self):
             try:
+                _play_log(f"GET {self.path}\n")
                 sub_uri = f"http://127.0.0.1:{port}/subs/eng.vtt"
                 # Serve the injected English subtitle track.
                 if self.path == "/subs/eng.vtt":
@@ -697,11 +728,14 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
         "2",
         "--socket-timeout",
         "60",
-        # English audio and subtitles only. Playlists list non-English tracks
-        # first (vixsrc), and yt-dlp's default selection follows playlist
-        # order — without these flags the download would be Italian.
-        "--audio-lang",
-        "eng",
+        # English audio only. Playlists list non-English tracks first (vixsrc),
+        # and yt-dlp's default selection follows playlist order — without a
+        # language pin the download would be Italian. The dedicated
+        # --audio-langs flag was removed from modern yt-dlp, so the pin lives
+        # in the format selector: English audio when the stream declares one,
+        # falling back to any audio (single-track HLS declares no language).
+        "-f",
+        "bv+ba[language^=en]/bv+ba/b",
         "--write-subs",
         "--sub-langs",
         "en.*",
@@ -755,7 +789,7 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
                     )
                 else:
                     print(f"\r  {line.rstrip():<50}", file=sys.stderr, flush=True)
-            elif "ERROR:" in line or "WARNING:" in line:
+            elif "ERROR:" in line or "WARNING:" in line or "error:" in line:
                 last_error = line.strip()
                 print(f"  {line.rstrip()}", file=sys.stderr, flush=True)
 

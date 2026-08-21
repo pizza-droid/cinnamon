@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
@@ -8,7 +8,6 @@ class ScraperResult:
     m3u8_url: str
     referer: str | None = None
     user_agent: str | None = None
-    headers: dict = field(default_factory=dict)
     subtitle_url: str | None = None
     hide_subs: bool = False
 
@@ -24,7 +23,6 @@ class ScraperResult:
 class BaseScraper(ABC):
     name: str = ""
     description: str = ""
-    config_schema: dict = {}
 
     @abstractmethod
     def search(self, query: str) -> list[dict]: ...

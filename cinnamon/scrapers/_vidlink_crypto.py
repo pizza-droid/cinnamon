@@ -22,11 +22,6 @@ _KEY = bytes.fromhex("c75136c5668bbfe65a7ecad431a745db68b5f381555b38d8f6c699449c
 _NONCE = bytes(24)
 
 
-def _rotl32(v, c):
-    v &= 0xFFFFFFFF
-    return ((v << c) | (v >> (32 - c))) & 0xFFFFFFFF
-
-
 def _salsa20_core(state, add_back=True):
     """Raw Salsa20 core (djb reference, 20 rounds)."""
     x = list(struct.unpack("<16I", state))

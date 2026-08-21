@@ -73,13 +73,6 @@ def list_all(status=None):
     return dls
 
 
-def get(download_id):
-    for d in _load():
-        if d["id"] == download_id:
-            return d
-    return None
-
-
 def remove(download_id):
     dls = _load()
     _save([d for d in dls if d["id"] != download_id])

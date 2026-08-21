@@ -52,15 +52,25 @@ def audio_languages(stream_url, referer=None, timeout=15):
         return _mpd_languages(text)
     if not text.lstrip().startswith("#EXTM3U"):
         return None
-    audio_lines = [ln for ln in text.splitlines() if "#EXT-X-MEDIA:TYPE=AUDIO" in ln]
-    if audio_lines:
-        langs = set()
-        for ln in audio_lines:
-            m = re.search(r'LANGUAGE="([^"]+)"', ln)
-            if m:
-                langs.add(m.group(1).lower())
+    langs = _hls_audio_languages(text)
+    if langs is not None:
         return langs or None
     return _muxed_languages(stream_url, text, referer, timeout)
+
+
+def _hls_audio_languages(text):
+    """Set of lowercase language codes from an HLS master's audio-group
+    declarations; None when the master declares no audio groups (muxed audio,
+    unknowable at playlist level)."""
+    audio_lines = [ln for ln in text.splitlines() if "#EXT-X-MEDIA:TYPE=AUDIO" in ln]
+    if not audio_lines:
+        return None
+    langs = set()
+    for ln in audio_lines:
+        m = re.search(r'LANGUAGE="([^"]+)"', ln)
+        if m:
+            langs.add(m.group(1).lower())
+    return langs or None
 
 
 def _mpd_languages(text):

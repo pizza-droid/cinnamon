@@ -91,7 +91,6 @@ class CornClickScraper(BaseScraper):
             m3u8_url=url,
             referer=self.base + "/",
             user_agent=UA,
-            headers=headers,
             subtitle_url=sub_url,
         )
 

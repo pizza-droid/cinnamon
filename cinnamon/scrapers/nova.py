@@ -10,10 +10,13 @@ from ..errors import (
     ScraperParseError,
 )
 from ..player import DEFAULT_UA as UA
+from .audio import _hls_audio_languages, _mpd_languages
 from .base import BaseScraper, ScraperResult
 
 TIMEOUT = 20
 MAX_SOURCES = 5
+
+_EN_LANGS = {"en", "eng", "english"}
 
 
 def _ndjson_objects(text):
@@ -31,30 +34,45 @@ def _ndjson_objects(text):
 
 
 def _pick_source(sources, quality=""):
+    """Choose a source, honoring a quality hint and the source language.
+
+    nova's API labels sources by language (English/Hindi/French/...), but
+    the streams themselves are often muxed TS with no in-band language tags,
+    so the English-audio probe cannot tell them apart (an English-print mux
+    can still carry Italian audio). Prefer sources the API labels English,
+    then unlabeled ones; never prefer an explicitly non-English source when
+    an unlabeled one exists."""
     hls = [s for s in sources if s.get("type") == "hls"] or sources
     if not hls:
         return None
-    if quality and quality not in ("best", "worst"):
-        target = quality.replace("p", "")
-        for s in hls:
-            q = str(s.get("quality", "")).lower()
-            if target in q and "hevc" not in q:
-                return s
-    if quality == "best":
 
-        def _res(s):
-            m = re.search(r"(\d+)", str(s.get("quality", "")))
-            return int(m.group(1)) if m else 0
+    def _lang(s):
+        return (s.get("language") or "").strip().lower()
 
-        return max(hls, key=_res)
-    if quality == "worst":
+    def _res(s):
+        m = re.search(r"(\d+)", str(s.get("quality", "")))
+        return int(m.group(1)) if m else 0
 
-        def _res(s):
-            m = re.search(r"(\d+)", str(s.get("quality", "")))
-            return int(m.group(1)) if m else 0
+    def _pick(cands):
+        if quality and quality not in ("best", "worst"):
+            target = quality.replace("p", "")
+            for s in cands:
+                q = str(s.get("quality", "")).lower()
+                if target in q and "hevc" not in q:
+                    return s
+        if quality == "best":
+            return max(cands, key=_res)
+        if quality == "worst":
+            return min(cands, key=_res)
+        return cands[0]
 
-        return min(hls, key=_res)
-    return hls[0]
+    english = [s for s in hls if _lang(s) in _EN_LANGS]
+    if english:
+        return _pick(english)
+    neutral = [s for s in hls if not _lang(s)]
+    if neutral:
+        return _pick(neutral)
+    return _pick(hls)
 
 
 def _verify_playlist(session, master_url, source, headers=None):
@@ -65,6 +83,30 @@ def _verify_playlist(session, master_url, source, headers=None):
     if resp.status_code != 200 or not resp.text.lstrip().startswith("#EXTM3U"):
         raise ScraperNetworkError(source, f"Master playlist unavailable (status {resp.status_code}).")
     return True
+
+
+def _declares_english(session, master_url):
+    """True when the master playlist itself declares English audio.
+
+    nova's per-source language labels are unreliable (the same file comes
+    back labeled English, Hindi, or nothing depending on the snapshot), and
+    the streams carry no in-band audio language tags (muxed TS without
+    descriptors, fMP4 with und). The one trustworthy signal left is an
+    English audio-group declaration in the master playlist itself."""
+    try:
+        resp = session.get(master_url, timeout=TIMEOUT)
+    except requests.exceptions.RequestException:
+        return False
+    if resp.status_code != 200:
+        return False
+    text = resp.text
+    if "<MPD" in text[:400]:
+        langs = _mpd_languages(text)
+    elif text.lstrip().startswith("#EXTM3U"):
+        langs = _hls_audio_languages(text)
+    else:
+        return False
+    return bool(langs) and bool(langs & _EN_LANGS)
 
 
 class NovaScraper(BaseScraper):
@@ -164,6 +206,13 @@ class NovaScraper(BaseScraper):
             subtitles.extend(obj.get("subtitles", []) or [])
 
         source = _pick_source(sources, quality)
+        if source and not _declares_english(session, source.get("url")):
+            for cand in sources:
+                if cand is source or cand.get("type") != "hls":
+                    continue
+                if _declares_english(session, cand.get("url")):
+                    source = cand
+                    break
         if not source:
             raise ScraperNoStreamError(self.name, "No sources returned")
 
