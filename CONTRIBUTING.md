@@ -21,7 +21,12 @@ way, the search is just less reliable without a key.
 
 | Path | What it is |
 |---|---|
-| `cinnamon/cli.py` | All click commands (`search`, `watch`, `play`, `anime`, `download`, `config`, …) |
+| `cinnamon/cli.py` | Click commands (`search`, `watch`, `play`, `anime`, `download`, `config`, …) |
+| `cinnamon/ui.py` | Console/panels and the shared questionary pickers (`_select`, `_prompt`, ESC-back) |
+| `cinnamon/search.py` | TMDB client factory (`_get_tmdb`) + unified search + selection routing |
+| `cinnamon/playback.py` | Scraper fallback chain, resolve/play, quality menu, episode & anime pickers |
+| `cinnamon/updates.py` | Update check against GitHub tags |
+| `cinnamon/setup_wizard.py` | First-run setup flow |
 | `cinnamon/scrapers/` | One file per scraper, registered in `scrapers/__init__.py` |
 | `cinnamon/tmdb.py` | TMDB client (needs API key) |
 | `cinnamon/embedapi.py` | Keyless TMDB-mirror search fallback (`EmbedClient`) |
@@ -57,10 +62,15 @@ way, the search is just less reliable without a key.
 ## Adding a command
 
 Add a `@cli.command(...)` function in `cinnamon/cli.py` wrapped in
-`@_handle_errors`. Keep the body thin and pull the logic into helpers. Add a
-row to the README commands table. For aliases, use a thin wrapper that calls
-a shared helper: click won't let you stack two `@cli.command` decorators on
-the same function.
+`@_handle_errors`. Keep the body thin and pull the logic into the matching
+helper module: UI bits go in `ui.py`, search in `search.py`, play/resolve
+flows in `playback.py`. Add a row to the README commands table. For aliases,
+use a thin wrapper that calls a shared helper: click won't let you stack two
+`@cli.command` decorators on the same function.
+
+Note for tests: `tests/test_ui_smoke.py` monkeypatches module attributes, so
+if you move or rename a helper, update the patch targets there — patch the
+module that *calls* the helper, not just where it's defined.
 
 ## Testing
 

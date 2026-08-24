@@ -18,10 +18,17 @@ import sys
 import tempfile
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import requests
 from click.testing import CliRunner
 
 import cinnamon.cli as c
+import cinnamon.playback as pb
+import cinnamon.search as cs
+import cinnamon.setup_wizard as sw
+import cinnamon.ui as ui
+import cinnamon.updates as up
 
 # --------------------------------------------------------------------------
 # fakes
@@ -78,12 +85,15 @@ class _FakeScraper:
 
 
 def _install_fakes():
-    c._get_tmdb = lambda: _FakeTMDB()
-    c.get_scraper = lambda name: _FakeScraper()
-    c.list_scrapers = lambda: [{"name": "nova", "description": "fake", "builtin": True}]
-    c.play = lambda *a, **k: _Proc()
-    c.download_video = lambda *a, **k: None
-    c.ytdlp_install_hint = lambda: "python -m pip install yt-dlp"
+    # Fakes must land in every namespace whose code calls them: cli.py keeps
+    # its own bindings for the helpers it imports, and the split-out modules
+    # (search/playback) each bind their own copies at import time.
+    c._get_tmdb = cs._get_tmdb = lambda: _FakeTMDB()
+    c.get_scraper = pb.get_scraper = lambda name: _FakeScraper()
+    c.list_scrapers = pb.list_scrapers = lambda: [{"name": "nova", "description": "fake", "builtin": True}]
+    c.play = pb.play = lambda *a, **k: _Proc()
+    c.download_video = pb.download_video = lambda *a, **k: None
+    c.ytdlp_install_hint = pb.ytdlp_install_hint = lambda: "python -m pip install yt-dlp"
     c.english_audio_ok = lambda *a, **k: True
 
 
@@ -189,11 +199,11 @@ def test_watch_movie_fallback_chain():
             return _Good()
         return None
 
-    old = (c._get_tmdb, c.get_scraper, c.list_scrapers)
+    old = (c._get_tmdb, c.get_scraper, c.list_scrapers, pb.get_scraper, pb.list_scrapers)
     try:
         _install_fakes()
-        c.get_scraper = gs
-        c.list_scrapers = lambda: [
+        c.get_scraper = pb.get_scraper = gs
+        c.list_scrapers = pb.list_scrapers = lambda: [
             {"name": "nova", "description": "f", "builtin": True},
             {"name": "dulo", "description": "g", "builtin": True},
         ]
@@ -202,7 +212,7 @@ def test_watch_movie_fallback_chain():
         assert "Stream ready" in r.output, r.output
         print("[ ok ] movie fallback chain (default nova fails -> dulo)")
     finally:
-        c._get_tmdb, c.get_scraper, c.list_scrapers = old
+        (c._get_tmdb, c.get_scraper, c.list_scrapers, pb.get_scraper, pb.list_scrapers) = old
 
 
 def test_watch_combined_query_movie():
@@ -240,7 +250,7 @@ def test_anime_flow_anikoto_fallback():
 
     sa._find_show = lambda s, n: None
     sa._anidb_episodes = lambda s, aid: {}
-    c._find_show_anidb = lambda s, d: None
+    c._find_show_anidb = cs._find_show_anidb = lambda s, d: None
     sak._find_show_anikoto_multi = lambda s, d: 12345
     sak._find_show_anikoto = lambda s, n: 12345
     sak._anikoto_episodes = lambda s, aid: {"1|sub": ["1", "2", "3"], "1|dub": ["1", "2"]}
@@ -1031,12 +1041,21 @@ def test_config_default_scraper_falls_back():
             return _Nova()
         return None
 
-    old = (c._get_tmdb, c.get_scraper, c.list_scrapers, c.load_config, c._UPDATE_CHECKED)
+    old = (
+        c._get_tmdb,
+        c.get_scraper,
+        c.list_scrapers,
+        c.load_config,
+        pb.get_scraper,
+        pb.list_scrapers,
+        pb.load_config,
+        up._UPDATE_CHECKED,
+    )
     try:
         _install_fakes()
-        c.get_scraper = gs
-        c.list_scrapers = lambda: [{"name": "nova", "description": "n", "builtin": True}]
-        c.load_config = lambda: {
+        c.get_scraper = pb.get_scraper = gs
+        c.list_scrapers = pb.list_scrapers = lambda: [{"name": "nova", "description": "n", "builtin": True}]
+        c.load_config = pb.load_config = lambda: {
             "tmdb_api_key": "fakekey",
             "default_scraper": "webstream",
             "default_player": "auto",
@@ -1045,7 +1064,7 @@ def test_config_default_scraper_falls_back():
             "scrapers": {},
             "_update_check": time.time() + 86400,
         }
-        c._UPDATE_CHECKED = False
+        up._UPDATE_CHECKED = False
         r = CliRunner().invoke(c.cli, ["watch", "--id", "10", "-t", "movie", "--info-only"], input="")
         assert r.exit_code == 0, r.output
         assert "Stream ready" in r.output, r.output
@@ -1053,7 +1072,16 @@ def test_config_default_scraper_falls_back():
         assert "Unknown scraper" not in r.output, r.output
         print("[ ok ] dead config default_scraper falls back instead of erroring")
     finally:
-        c._get_tmdb, c.get_scraper, c.list_scrapers, c.load_config, c._UPDATE_CHECKED = old
+        (
+            c._get_tmdb,
+            c.get_scraper,
+            c.list_scrapers,
+            c.load_config,
+            pb.get_scraper,
+            pb.list_scrapers,
+            pb.load_config,
+            up._UPDATE_CHECKED,
+        ) = old
 
 
 def test_proxy_origin_header_policy():
@@ -1165,13 +1193,13 @@ def test_master_resolutions_parse():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         base = f"http://127.0.0.1:{port}"
-        assert c._master_resolutions(f"{base}/master.m3u8", f"{base}/") == [
+        assert pb._master_resolutions(f"{base}/master.m3u8", f"{base}/") == [
             (360, "360p"),
             (720, "720p"),
             (1080, "1080p"),
-        ], c._master_resolutions(f"{base}/master.m3u8", f"{base}/")
-        assert c._master_resolutions(f"{base}/media.m3u8", f"{base}/") == []
-        assert c._master_resolutions(f"{base}/404.m3u8", f"{base}/") == []
+        ], pb._master_resolutions(f"{base}/master.m3u8", f"{base}/")
+        assert pb._master_resolutions(f"{base}/media.m3u8", f"{base}/") == []
+        assert pb._master_resolutions(f"{base}/404.m3u8", f"{base}/") == []
         print("[ ok ] _master_resolutions parses only advertised qualities")
     finally:
         srv.shutdown()
@@ -1182,21 +1210,21 @@ def test_next_scraper_name():
     exhausted. An explicit --scraper never auto-falls back, so skip is hidden
     once it (and its anime partner, when applicable) has been tried."""
     names = ["nova", "dulo", "cornclick", "pressplayz", "anime", "anikoto"]
-    old = c.list_scrapers
+    old = pb.list_scrapers
     try:
-        c.list_scrapers = lambda: [{"name": n, "description": n, "builtin": True} for n in names]
-        assert c._next_scraper_name([]) == "nova"
-        assert c._next_scraper_name(["nova"]) == "dulo"
-        assert c._next_scraper_name(["nova", "dulo", "cornclick", "pressplayz"]) == "anime"
-        assert c._next_scraper_name(names) is None
+        pb.list_scrapers = lambda: [{"name": n, "description": n, "builtin": True} for n in names]
+        assert pb._next_scraper_name([]) == "nova"
+        assert pb._next_scraper_name(["nova"]) == "dulo"
+        assert pb._next_scraper_name(["nova", "dulo", "cornclick", "pressplayz"]) == "anime"
+        assert pb._next_scraper_name(names) is None
         # Explicit --scraper only falls back to its anime partner.
-        assert c._next_scraper_name(["nova"], "nova") is None
-        assert c._next_scraper_name(["anime"], "anime") == "anikoto"
-        assert c._next_scraper_name(["anime", "anikoto"], "anime") is None
-        assert c._next_scraper_name(["anikoto"], "anime") == "anime"
+        assert pb._next_scraper_name(["nova"], "nova") is None
+        assert pb._next_scraper_name(["anime"], "anime") == "anikoto"
+        assert pb._next_scraper_name(["anime", "anikoto"], "anime") is None
+        assert pb._next_scraper_name(["anikoto"], "anime") == "anime"
         print("[ ok ] skip chain excludes used scrapers and keeps the anime pair")
     finally:
-        c.list_scrapers = old
+        pb.list_scrapers = old
 
 
 def test_choose_quality_only_real():
@@ -1211,22 +1239,22 @@ def test_choose_quality_only_real():
         picked.append((prompt, list(choices), default))
         return "best"
 
-    old = (c._master_resolutions, c._select)
+    old = (pb._master_resolutions, pb._select)
     try:
-        c._master_resolutions = lambda url, referer: [(1080, "1080p")]
-        c._select = fake_select
+        pb._master_resolutions = lambda url, referer: [(1080, "1080p")]
+        pb._select = fake_select
         res = ScraperResult(
             title="x",
             m3u8_url="https://example/master.m3u8",
             referer="https://example/",
         )
-        assert c._choose_quality(res, None) == "best"
+        assert pb._choose_quality(res, None) == "best"
         assert picked == [("Quality", ["best", "worst", "1080p"], "best")], picked
-        assert c._choose_quality(res, "480p") == "best"
-        assert c._choose_quality(res, "1080p") == "best"
+        assert pb._choose_quality(res, "480p") == "best"
+        assert pb._choose_quality(res, "1080p") == "best"
         print("[ ok ] quality menu offers only real qualities (no phantom 480p)")
     finally:
-        c._master_resolutions, c._select = old
+        pb._master_resolutions, pb._select = old
 
 
 def test_post_play_menu_skip_and_quality():
@@ -1274,28 +1302,27 @@ def test_post_play_menu_skip_and_quality():
 
     picks = iter(["skip", "quality", "best", "quit"])
     old = (
-        c._get_tmdb,
-        c.get_scraper,
-        c.list_scrapers,
-        c._master_resolutions,
-        c._select,
-        c.play,
+        pb.get_scraper,
+        pb.list_scrapers,
+        pb._master_resolutions,
+        pb._select,
+        pb.play,
     )
     try:
         _install_fakes()
-        c.get_scraper = gs
-        c.list_scrapers = lambda: [
+        pb.get_scraper = gs
+        pb.list_scrapers = lambda: [
             {"name": "nova", "description": "f", "builtin": True},
             {"name": "dulo", "description": "g", "builtin": True},
             {"name": "cornclick", "description": "h", "builtin": True},
         ]
-        c._master_resolutions = lambda url, referer: []
-        c._select = fake_select
-        c.play = lambda *a, **k: (plays.append(a), _Proc())[1]
+        pb._master_resolutions = lambda url, referer: []
+        pb._select = fake_select
+        pb.play = lambda *a, **k: (plays.append(a), _Proc())[1]
 
         # drive the movie flow: resolve(play) -> menu skip -> resolve(play)
         # -> menu quality -> menu quit
-        c._play_movie({"name": "The Movie", "id": 10, "title": "The Movie"}, None, None, None, False)
+        pb._play_movie({"name": "The Movie", "id": 10, "title": "The Movie"}, None, None, None, False)
         assert plays and len(plays) == 3, plays
         # nova fails first each round; dulo plays, gets skipped, so the second
         # and third rounds land on cornclick.
@@ -1303,12 +1330,11 @@ def test_post_play_menu_skip_and_quality():
         print("[ ok ] post-play menu: skip moves to next scraper, replay keeps it, quit exits")
     finally:
         (
-            c._get_tmdb,
-            c.get_scraper,
-            c.list_scrapers,
-            c._master_resolutions,
-            c._select,
-            c.play,
+            pb.get_scraper,
+            pb.list_scrapers,
+            pb._master_resolutions,
+            pb._select,
+            pb.play,
         ) = old
 
 
@@ -1385,7 +1411,7 @@ def test_setup_wizard():
     import webbrowser
 
     webbrowser.open = lambda *a, **k: True
-    c._setup_api_key = lambda: "fakekey"
+    sw._setup_api_key = lambda: "fakekey"
     _run("setup", ["setup"], "y\n")
 
 
@@ -1396,7 +1422,7 @@ def test_tui_command_dead():
 
 def test_q_style_builds():
     try:
-        s = c._q_style()
+        s = ui._q_style()
         assert s is not None
         print("[ ok ] _q_style builds for current theme")
     except Exception as e:
@@ -1410,7 +1436,7 @@ def test_q_style_all_themes():
         c.load_config = lambda theme=theme: {**orig(), "theme": theme}
     # just rebuild for each theme via get_theme path is config-driven; smoke only
     try:
-        c._q_style()
+        ui._q_style()
         print("[ ok ] _q_style (themes)")
     except Exception as e:
         print(f"[FAIL] _q_style themes: {type(e).__name__}: {e}")
