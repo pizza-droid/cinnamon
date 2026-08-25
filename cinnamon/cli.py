@@ -911,55 +911,55 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
         if not ep_str:
             ep_str = _resume_episode_prompt(show_name)
 
-            import requests as _req
+        import requests as _req
 
-            from .scrapers.anikoto import _anikoto_episodes, _find_show_anikoto, _find_show_anikoto_multi
-            from .scrapers.anime import _anidb_episodes, _find_show
+        from .scrapers.anikoto import _anikoto_episodes, _find_show_anikoto, _find_show_anikoto_multi
+        from .scrapers.anime import _anidb_episodes, _find_show
 
-            session = _req.Session()
-            session.headers.update({"User-Agent": "Mozilla/5.0"})
+        session = _req.Session()
+        session.headers.update({"User-Agent": "Mozilla/5.0"})
 
-            anidb_id = _find_show(session, show_name)
-            if not anidb_id:
-                anidb_id = _find_show_anidb(session, show)
+        anidb_id = _find_show(session, show_name)
+        if not anidb_id:
+            anidb_id = _find_show_anidb(session, show)
 
-            anikoto_id = None
-            episodes_detail = None
-            if anidb_id:
-                episodes_detail = _anidb_episodes(session, anidb_id)
-            if not episodes_detail:
-                anikoto_id = _find_show_anikoto_multi(session, show) or _find_show_anikoto(session, show_name)
-                if anikoto_id:
-                    episodes_detail = _anikoto_episodes(session, anikoto_id)
+        anikoto_id = None
+        episodes_detail = None
+        if anidb_id:
+            episodes_detail = _anidb_episodes(session, anidb_id)
+        if not episodes_detail:
+            anikoto_id = _find_show_anikoto_multi(session, show) or _find_show_anikoto(session, show_name)
+            if anikoto_id:
+                episodes_detail = _anikoto_episodes(session, anikoto_id)
 
-            if not anidb_id and not anikoto_id:
-                _print_error(f'No match for "{show_name}" on anidb or anikoto.')
-                return
-            if not episodes_detail:
-                _print_error("No episode data from the anime source.")
-                return
+        if not anidb_id and not anikoto_id:
+            _print_error(f'No match for "{show_name}" on anidb or anikoto.')
+            return
+        if not episodes_detail:
+            _print_error("No episode data from the anime source.")
+            return
 
-            if prefer_sub and prefer_dub:
-                _print_info("Both --sub and --dub given; ignoring and asking.")
-                prefer_sub = prefer_dub = False
-            translation = "sub" if prefer_sub else ("dub" if prefer_dub else None)
-            outcome = _run_anime_flow(
-                show_name,
-                episodes_detail,
-                season,
-                ep_str,
-                player,
-                quality,
-                info_only,
-                download,
-                translation=translation,
-                anidb_id=anidb_id,
-                anilist_id=show.get("id"),
-                anikoto_id=anikoto_id,
-            )
-            if outcome != _BACK:
-                return
-            # ESC unwound out of the anime flow — re-show the AniList picker.
+        if prefer_sub and prefer_dub:
+            _print_info("Both --sub and --dub given; ignoring and asking.")
+            prefer_sub = prefer_dub = False
+        translation = "sub" if prefer_sub else ("dub" if prefer_dub else None)
+        outcome = _run_anime_flow(
+            show_name,
+            episodes_detail,
+            season,
+            ep_str,
+            player,
+            quality,
+            info_only,
+            download,
+            translation=translation,
+            anidb_id=anidb_id,
+            anilist_id=show.get("id"),
+            anikoto_id=anikoto_id,
+        )
+        if outcome != _BACK:
+            return
+        # ESC unwound out of the anime flow — re-show the AniList picker.
 
 
 @cli.command()

@@ -242,6 +242,54 @@ def test_anime_flow_multi_season():
     _run("anime multi-season", ["anime", "Frieren"], "1\n1\n")
 
 
+def test_anime_flow_ep_flag_runs_once():
+    """Regression: with -e <ep> the anidb lookup + anime flow must still run.
+
+    A mis-indentation once nested that whole block under 'if not ep_str', so
+    any explicit -e silently skipped it and looped back to the title picker
+    forever (black flash, stuck selection) on a real TTY. CliRunner alone
+    can't catch it: questionary returns None on non-TTY input, so the picker
+    exits before the loop could repeat — hence the stubbed picker here."""
+
+    class _PickerLoop(AssertionError):
+        pass
+
+    fake_show = {
+        "id": 999,
+        "format": "TV",
+        "title": {"english": "Frieren"},
+        "startDate": {"year": 2023},
+    }
+    picks = {"n": 0}
+
+    def fake_pick(results, title_key, subtitle_key, message):
+        picks["n"] += 1
+        if picks["n"] > 3:
+            raise _PickerLoop("title picker re-shown - anime flow did not run")
+        return fake_show
+
+    import cinnamon.scrapers.anime as sa
+
+    old = (sa._find_show, sa._anidb_episodes, c._pick_with_arrows, pb._pick_with_arrows)
+    try:
+        sa._find_show = lambda s, n: "anidb123"
+        sa._anidb_episodes = lambda s, aid: {"1|sub": ["1", "2", "12"]}
+        c._pick_with_arrows = pb._pick_with_arrows = fake_pick
+        _install_fakes()
+        pb.list_scrapers = lambda: [
+            {"name": "nova", "description": "f", "builtin": True},
+            {"name": "anime", "description": "a", "builtin": True},
+        ]
+        up._UPDATE_CHECKED = True
+        r = CliRunner().invoke(c.cli, ["anime", "Frieren", "-e", "12", "--info-only"], input="")
+        assert r.exit_code == 0, (r.exit_code, r.output[-500:])
+        assert "Stream ready" in r.output, r.output[-500:]
+        assert picks["n"] == 1, picks
+        print("[ ok ] anime -e flag: flow runs once, no picker loop")
+    finally:
+        (sa._find_show, sa._anidb_episodes, c._pick_with_arrows, pb._pick_with_arrows) = old
+
+
 def test_anime_flow_anikoto_fallback():
     # anidb has no match -> the anime command falls back to anikoto
     import cinnamon.anilist as al
@@ -1460,6 +1508,7 @@ def main():
     test_watch_combined_query_tv()
     test_anime_flow()
     test_anime_flow_multi_season()
+    test_anime_flow_ep_flag_runs_once()
     test_anime_flow_anikoto_fallback()
     test_anikoto_resolve_chain()
     test_anikoto_resolve_server_fallback()
