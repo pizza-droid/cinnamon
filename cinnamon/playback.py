@@ -1,5 +1,6 @@
 import concurrent.futures
 import re
+import threading
 import time
 from urllib.request import Request, urlopen
 
@@ -20,6 +21,32 @@ from .scrapers import get_scraper, list_scrapers
 from .ui import _BACK, _print_error, _print_info, _prompt, _select, console
 
 RESOLVE_TIMEOUT = 90
+
+
+def _resolve_with_timeout(attempt, info):
+    """Resolve one scraper attempt in an abandonable daemon thread.
+
+    A bare future/shutdown timeout is not enough: a scraper stuck in a socket
+    call that outlives its own timeouts (pressplayz's CDN stalls like this)
+    would still keep the caller waiting inside pool shutdown for minutes. A
+    daemon thread can simply be left behind.
+    """
+    outcome = {}
+
+    def _run():
+        try:
+            outcome["result"] = attempt.resolve(info)
+        except BaseException as e:  # re-raised in the caller thread
+            outcome["error"] = e
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    thread.join(RESOLVE_TIMEOUT)
+    if thread.is_alive():
+        raise concurrent.futures.TimeoutError
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("result")
 
 
 def _pick_with_arrows(items, title_key, subtitle_key, message):
@@ -377,26 +404,24 @@ def _resolve_and_play(
             continue
         try:
             with console.status(f"Resolving via [bold]{attempt_name}[/bold]...", spinner="dots"):
-                with concurrent.futures.ThreadPoolExecutor() as pool:
-                    info = {"show": show_name, "tv_id": show_id}
-                    if season_num is not None:
-                        info["season"] = season_num
-                    if ep_num is not None:
-                        info["episode"] = ep_num
-                    else:
-                        info["media_type"] = "movie"
-                    if quality:
-                        info["quality"] = quality
-                    if translation:
-                        info["translation"] = translation
-                    if download:
-                        info["download"] = True
-                    if show.get("anidb_id"):
-                        info["anidb_id"] = show["anidb_id"]
-                    if show.get("anikoto_id"):
-                        info["anikoto_id"] = show["anikoto_id"]
-                    future = pool.submit(attempt.resolve, info)
-                    result = future.result(timeout=RESOLVE_TIMEOUT)
+                info = {"show": show_name, "tv_id": show_id}
+                if season_num is not None:
+                    info["season"] = season_num
+                if ep_num is not None:
+                    info["episode"] = ep_num
+                else:
+                    info["media_type"] = "movie"
+                if quality:
+                    info["quality"] = quality
+                if translation:
+                    info["translation"] = translation
+                if download:
+                    info["download"] = True
+                if show.get("anidb_id"):
+                    info["anidb_id"] = show["anidb_id"]
+                if show.get("anikoto_id"):
+                    info["anikoto_id"] = show["anikoto_id"]
+                result = _resolve_with_timeout(attempt, info)
             if result:
                 scraper_name = attempt_name
                 break

@@ -1,3 +1,4 @@
+import time
 from urllib.parse import urljoin
 
 import requests
@@ -16,7 +17,8 @@ TIMEOUT = 20
 # reaching the cap means real video, EOF before it means a stub. Re-resolving
 # rotates the edge, so restricted answers are retried a few times.
 _MEDIA_PROBE_BYTES = 32 * 1024
-_RESOLVE_ATTEMPTS = 4
+_RESOLVE_ATTEMPTS = 5
+_RESOLVE_DEADLINE = 75  # seconds; a stalling API must not hang the resolve forever
 
 
 def _first_segment_url(session, master_url):
@@ -114,11 +116,20 @@ class PressPlayzScraper(BaseScraper):
         source = None
         problem = "No sources returned"
         tried_urls = set()
+        last_net_error = None
+        deadline = time.monotonic() + _RESOLVE_DEADLINE
         for _attempt in range(_RESOLVE_ATTEMPTS):
+            if time.monotonic() >= deadline:
+                break
             try:
-                resp = session.get(f"{self.base}{path}", timeout=TIMEOUT + 15)
+                resp = session.get(f"{self.base}{path}", timeout=TIMEOUT)
+                last_net_error = None
             except requests.exceptions.RequestException as e:
-                raise ScraperNetworkError(self.name, f"Sources request failed: {e}")
+                # The API drops or stalls connections under load; a single
+                # hiccup must not end the resolve while retries remain.
+                last_net_error = e
+                time.sleep(1)
+                continue
 
             if resp.status_code == 404:
                 raise ScraperNoStreamError(self.name, "PressPlayz: title not available (not yet encoded)")
@@ -158,6 +169,8 @@ class PressPlayzScraper(BaseScraper):
             source = None
 
         if not source:
+            if last_net_error is not None:
+                raise ScraperNetworkError(self.name, f"Sources request failed: {last_net_error}")
             raise ScraperNoStreamError(self.name, f"PressPlayz: {problem}")
 
         tracks = source.get("tracks", []) or []

@@ -876,6 +876,11 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None, u
         "2",
         "--socket-timeout",
         "60",
+        # Fragments download in parallel: pressplayz-class CDNs throttle a
+        # single connection to a few MB/s but serve several times that across
+        # four parallel fragment streams.
+        "--concurrent-fragments",
+        "4",
         # English audio only. Playlists list non-English tracks first (vixsrc),
         # and yt-dlp's default selection follows playlist order — without a
         # language pin the download would be Italian. The dedicated

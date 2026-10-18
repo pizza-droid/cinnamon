@@ -594,6 +594,40 @@ def test_pressplayz_restricted_edge_retried():
     print("[ ok ] restricted pressplayz edge skipped, live edge used on retry")
 
 
+def test_resolve_abandons_hung_scraper():
+    """A scraper stuck in a socket call that outlives its own timeouts must be
+    abandoned at RESOLVE_TIMEOUT: the old ThreadPoolExecutor shutdown would
+    block right there and freeze the resolve spinner for minutes."""
+    import time
+
+    import cinnamon.playback as pb
+
+    class _Hung:
+        def resolve(self, info):
+            time.sleep(600)
+
+    class _Ok:
+        def resolve(self, info):
+            return {"title": "ok"}
+
+    old_timeout = pb.RESOLVE_TIMEOUT
+    pb.RESOLVE_TIMEOUT = 1
+    try:
+        started = time.monotonic()
+        try:
+            pb._resolve_with_timeout(_Hung(), {})
+            raise AssertionError("expected TimeoutError for the hung scraper")
+        except TimeoutError:
+            pass
+        elapsed = time.monotonic() - started
+        assert elapsed < 5, elapsed
+        result = pb._resolve_with_timeout(_Ok(), {})
+        assert result == {"title": "ok"}, result
+    finally:
+        pb.RESOLVE_TIMEOUT = old_timeout
+    print("[ ok ] hung scraper resolve abandoned at the timeout")
+
+
 def test_range_download_saves_history_with_played_scraper():
     """Range downloads must pass the scraper that actually played to
     _save_history: the loop briefly called it with one argument after
@@ -2047,6 +2081,7 @@ def main():
     test_pressplayz_restricted_edge_retried()
     test_range_download_saves_history_with_played_scraper()
     test_pressplayz_not_encoded()
+    test_resolve_abandons_hung_scraper()
     test_cornclick_resolve_unpacks_proxy()
     test_cornclick_no_sources()
     test_rive_resolve_movie()
