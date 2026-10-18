@@ -13,12 +13,14 @@ from .miruro import MiruroScraper
 from .nova import NovaScraper
 from .pressplayz import PressPlayzScraper
 from .rive import RiveScraper
+from .vidfast import VidFastScraper
 from .vidnest import VidNestScraper
 
 _BUILTIN_SCRAPERS = [
     NovaScraper,
     DuloScraper,
     CornClickScraper,
+    VidFastScraper,
     PressPlayzScraper,
     RiveScraper,
     VidNestScraper,

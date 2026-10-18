@@ -132,6 +132,7 @@ cinnamon search "Breaking Bad" -d -e 1-5
 | `nova` | TV shows & movies from novahd.cc (direct CDN HLS + subtitles) |
 | `dulo` | TV shows & movies from dulo.cx (own Cloudflare worker CDN, HLS) |
 | `cornclick` | TV shows & movies from cornclick.com (direct HLS via CDN proxy) |
+| `vidfast` | TV shows & movies from vidfast.vc (TMDB ids, unencrypted fMP4 HLS, large library) |
 | `pressplayz` | TV shows & movies from vidspark.to (pressplayz's main server; limited catalog) |
 | `rive` | TV shows & movies from RiveStream (aggregated providers, HLS) |
 | `vidnest` | TV shows & movies from VidNest (TMDB ids, English-first HLS) |

@@ -905,6 +905,106 @@ def test_vidnest_allmovies_down():
     print("[ ok ] vidnest raises when allmovies is down (no decoy fallbacks)")
 
 
+def test_vidfast_resolve_tv():
+    """vidfast.vc chain: page token -> enc-dec.app stages -> mirror list ->
+    master. The first mirror serves placeholder segments, so the second one
+    must win; the result carries the Referer the CDN demands (403 without)."""
+    import cinnamon.scrapers.vidfast as sv
+
+    class _VFSession:
+        def __init__(self):
+            self.headers = {}
+            self.csrf_seen = []
+
+        def get(self, url, params=None, stream=False, **kw):
+            if url.startswith("https://vidfast.vc/tv/"):
+                return _Resp(r'player = {\"en\":\"TOK-abc\"}')
+            if url == "https://enc-dec.app/api/enc-vidfast":
+                if str((params or {}).get("stage")) == "1":
+                    body = {"status": 200, "result": {"stage1": "https://vidfast.vc/cipher/1", "token": "csrf-1"}}
+                else:
+                    body = {
+                        "status": 200,
+                        "result": {
+                            "servers": "https://vidfast.vc/cipher/2",
+                            "stream": "https://vidfast.vc/stream",
+                            "token": "csrf-2",
+                        },
+                    }
+                return _Resp(_json.dumps(body))
+            if url == "https://cdn.bad/master.m3u8":
+                return _Resp("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv.m3u8\n")
+            if url == "https://cdn.bad/v.m3u8":
+                return _Resp("#EXTM3U\n#EXTINF:4.0,\nplace.m4s\n")
+            if url == "https://cdn.bad/place.m4s":
+                return _Resp("x" * 100)  # stub: EOF far below the probe cap
+            if url == "https://cdn.good/master.m3u8":
+                return _Resp("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv.m3u8\n")
+            if url == "https://cdn.good/v.m3u8":
+                return _Resp("#EXTM3U\n#EXTINF:4.0,\nseg0.m4s\n")
+            if url == "https://cdn.good/seg0.m4s":
+                return _Resp("x" * 40000)  # live: read reaches the probe cap
+            raise AssertionError(f"unexpected GET {url}")
+
+        def post(self, url, headers=None, json=None, **kw):
+            if url == "https://vidfast.vc/cipher/1":
+                self.csrf_seen.append((headers or {}).get("X-CSRF-Token"))
+                return _Resp("blob-of-stage1")
+            if url == "https://vidfast.vc/cipher/2":
+                self.csrf_seen.append((headers or {}).get("X-CSRF-Token"))
+                return _Resp("blob-servers")
+            if url == "https://vidfast.vc/stream/d1":
+                return _Resp("blob-1")
+            if url == "https://vidfast.vc/stream/d2":
+                return _Resp("blob-2")
+            if url == "https://enc-dec.app/api/dec-vidfast":
+                text = (json or {}).get("text")
+                if text == "blob-servers":
+                    result = [{"name": "vRapid", "data": "d1"}, {"name": "vBlaze", "data": "d2"}]
+                elif text == "blob-1":
+                    result = {"url": "https://cdn.bad/master.m3u8", "tracks": []}
+                elif text == "blob-2":
+                    result = {
+                        "url": "https://cdn.good/master.m3u8",
+                        "tracks": [{"file": "https://cdn.good/subs/eng.vtt", "label": "English"}],
+                    }
+                else:
+                    raise AssertionError(f"unexpected blob {text}")
+                return _Resp(_json.dumps({"status": 200, "result": result}))
+            raise AssertionError(f"unexpected POST {url}")
+
+    session = _VFSession()
+    sv.requests.Session = lambda: session
+    res = sv.VidFastScraper().resolve({"show": "Avatar: Seven Havens", "tv_id": 284833, "season": 1, "episode": 4})
+    assert res.m3u8_url == "https://cdn.good/master.m3u8", res.m3u8_url
+    assert res.referer == "https://vidfast.vc/", res.referer
+    assert res.subtitle_url == "https://cdn.good/subs/eng.vtt", res.subtitle_url
+    assert session.csrf_seen == ["csrf-1", "csrf-2"], session.csrf_seen
+    print("[ ok ] vidfast chain skips the placeholder mirror and keeps the referer")
+
+
+def test_vidfast_not_in_catalog():
+    import cinnamon.scrapers.vidfast as sv
+    from cinnamon.errors import ScraperNoStreamError
+
+    class _NoToken:
+        headers = {}
+
+        def get(self, url, **kw):
+            return _Resp("<html>no player here</html>")
+
+        def post(self, url, **kw):
+            raise AssertionError("must not POST without a player token")
+
+    sv.requests.Session = lambda: _NoToken()
+    try:
+        sv.VidFastScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
+        assert False, "expected ScraperNoStreamError"
+    except ScraperNoStreamError:
+        pass
+    print("[ ok ] vidfast reports missing titles without falling over")
+
+
 def test_allanime_resolve_anime():
     import cinnamon.scrapers.allanime as sa
 
@@ -2089,6 +2189,8 @@ def main():
     test_rive_no_sources()
     test_vidnest_resolve_movie()
     test_vidnest_allmovies_down()
+    test_vidfast_resolve_tv()
+    test_vidfast_not_in_catalog()
     test_allanime_resolve_anime()
     test_allanime_no_episodes()
     test_miruro_resolve_anime()
