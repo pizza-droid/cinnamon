@@ -3,21 +3,29 @@ import inspect
 import os
 import sys
 
+from .allanime import AllAnimeScraper
 from .anikoto import AnikotoScraper
 from .anime import AnimeScraper
 from .base import BaseScraper
 from .cornclick import CornClickScraper
 from .dulo import DuloScraper
+from .miruro import MiruroScraper
 from .nova import NovaScraper
 from .pressplayz import PressPlayzScraper
+from .rive import RiveScraper
+from .vidnest import VidNestScraper
 
 _BUILTIN_SCRAPERS = [
     NovaScraper,
     DuloScraper,
     CornClickScraper,
     PressPlayzScraper,
+    RiveScraper,
+    VidNestScraper,
     AnimeScraper,
     AnikotoScraper,
+    AllAnimeScraper,
+    MiruroScraper,
 ]
 
 

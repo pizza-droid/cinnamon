@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from .errors import PlayerLaunchError, PlayerNotFoundError
 
@@ -203,7 +204,7 @@ def _play_log(line):
         pass
 
 
-def _termux_open(url, app, referer=None, subtitle_url=None, hide_subs=False):
+def _termux_open(url, app, referer=None, subtitle_url=None, hide_subs=False, user_agent=None):
     """Launch an Android media app via an explicit `am start` VIEW intent.
 
     On Termux, mpv/vlc are Android apps, not CLI binaries. Relying on the
@@ -215,8 +216,8 @@ def _termux_open(url, app, referer=None, subtitle_url=None, hide_subs=False):
     embedded subtitle tracks are replaced with the single English VTT (or
     removed entirely when hide_subs is set). Referer-gated hosts (e.g.
     mp4upload) get the same proxying so child segment requests carry the
-    required headers.
-    """
+    required headers — served from a detached worker process so playback
+    survives this CLI exiting or being backgrounded."""
     components = {
         "mpv": "is.xyz.mpv/.MPVActivity",
         "vlc": "org.videolan.vlc/org.videolan.vlc.gui.video.VideoPlayerActivity",
@@ -230,13 +231,14 @@ def _termux_open(url, app, referer=None, subtitle_url=None, hide_subs=False):
     low = url.lower()
     hlsish = any(s in low for s in (".m3u8", ".mpd", "/playlist/", "master.m3u8"))
     if referer or hlsish or subtitle_url or hide_subs:
-        sub_text = _fetch_subtitle_text(subtitle_url) if subtitle_url else None
-        url = _referer_proxy_url(
+        sub_text = _fetch_subtitle_text(subtitle_url, user_agent) if subtitle_url else None
+        url = _detached_proxy_url(
             url,
             referer,
             strip_subs=bool(subtitle_url) or hide_subs,
             audio_eng_only=hlsish,
             sub_text=sub_text,
+            user_agent=user_agent,
         )
 
     cmd = f'am start --user 0 -a android.intent.action.VIEW -d "{url}" -n {comp}'
@@ -294,19 +296,45 @@ def _inject_sub_track(body, sub_uri):
     return "\n".join(out)
 
 
-_ORIGIN_HOSTS = ("vixsrc", "vix-content", "vidlink", "stormvv", "bcdn")
+_ORIGIN_HOSTS = (
+    "vixsrc",
+    "vix-content",
+    "vidlink",
+    "stormvv",
+    "bcdn",
+    # RiveStream's per-provider CDNs: apogee/vanguard streams reject requests
+    # without the provider site's Origin (bingr.one / cinejoy.pk), which the
+    # proxy derives from the scraper's referer.
+    "rousav.tech",
+    "animecurx.tech",
+    "cheaptruckrepairs.cc",
+)
+
+# Updated by every proxy request; the detached worker uses it to exit once
+# playback has stopped. The in-process server used by tests/desktop also
+# updates it, harmlessly.
+_PROXY_ACTIVITY = time.monotonic()
+
+
+def _proxy_idle_seconds():
+    return time.monotonic() - _PROXY_ACTIVITY
 
 
 def _wants_origin(target_url):
-    """True for the vixsrc/vidlink family, whose segment hosts reject
+    """True for the vixsrc/vidlink/rive family, whose segment hosts reject
     hotlinks lacking an Origin header. Every other CDN either ignores it or
     — like nova's edge — refuses any request that carries a cross-origin
     Origin (403 'forbidden origin')."""
     low = target_url.lower()
+    if any(h in low for h in _ORIGIN_HOSTS):
+        return True
+
     return any(h in low for h in _ORIGIN_HOSTS)
 
 
-def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_only=False, sub_text=None):
+def _referer_proxy_url(
+    target_url, referer=None, strip_subs=False, audio_eng_only=False, sub_text=None, user_agent=None
+):
     """Desktop equivalent of the Termux proxy — but HLS/DASH aware.
 
     Some CDNs (vidlink's stormvv/bcdn, vixsrc's segment hosts) are fronted by
@@ -321,16 +349,26 @@ def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_onl
     URL inside a playlist (.m3u8/.mpd) to point back at itself, and injects the
     Referer/Origin on every upstream fetch — so the player only ever talks to
     127.0.0.1 and the real CDN always sees the required headers.
+
+    `user_agent` overrides the UA sent upstream on every fetch (some CDNs gate
+    streams/subtitles on a desktop-browser UA; scrapers pass theirs through
+    ScraperResult.user_agent).
     """
     import base64
     import threading
     import urllib.request
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    headers = {"User-Agent": DEFAULT_UA}
+    headers = {"User-Agent": user_agent or DEFAULT_UA}
     if referer:
         headers["Referer"] = referer
-        if _wants_origin(target_url):
+        # VidSpark's direct HLS URLs use rotating third-party CDN hosts, so
+        # their hostnames cannot identify the provider. Those streams still
+        # require VidSpark's Origin alongside the Referer.
+        from urllib.parse import urlparse
+
+        vidspark_origin = (urlparse(referer).hostname or "").lower() == "vidspark.to"
+        if _wants_origin(target_url) or vidspark_origin:
             headers["Origin"] = referer
 
     def _enc(u):
@@ -349,30 +387,52 @@ def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_onl
         elif strip_subs:
             body = _strip_embedded_subtitles(body)
 
-        # Rewrite a bare absolute/relative URL (playlist media lines) to proxy.
-        def repl(raw):
+        # ffmpeg's HLS demuxer refuses to fetch segment URLs whose extension
+        # is absent from hls.c's allowed_segment_extensions list; encoded
+        # localhost tokens have no usable extension, and plenty of upstreams
+        # obfuscate theirs (.js/.jpg/.html/.image). So tag every rewritten URL
+        # with the extension its position implies: nested playlists .m3u8,
+        # fMP4 init sections .mp4, everything else .ts. Content is probed, so
+        # a TS payload behind .ts and an fMP4 payload behind .ts both demux.
+        def repl(raw, suffix):
             if raw.startswith("http://127.0.0.1") or raw.startswith("https://127.0.0.1"):
                 return raw
             if raw.startswith("http://") or raw.startswith("https://"):
-                return f"http://127.0.0.1:{port}/_p/{_enc(raw)}"
+                return f"http://127.0.0.1:{port}/_p/{_enc(raw)}{suffix}"
             abs_url = urljoin(base_url, raw)
-            return f"http://127.0.0.1:{port}/_p/{_enc(abs_url)}"
+            return f"http://127.0.0.1:{port}/_p/{_enc(abs_url)}{suffix}"
 
         out = []
+        next_suffix = ".ts"
         for line in body.splitlines():
             if line.startswith("#"):
+                if line.startswith("#EXT-X-STREAM-INF"):
+                    # The URL on the next line is a nested media playlist.
+                    next_suffix = ".m3u8"
+                elif line.startswith(("#EXTINF", "#EXT-X-PART", "#EXT-X-PRELOAD-HINT")):
+                    next_suffix = ".ts"
+                # URI="..." attributes: EXT-X-MEDIA points at a nested
+                # playlist, EXT-X-MAP at the fMP4 init section, keys/parts at
+                # byte blobs.
+                if line.startswith(("#EXT-X-MEDIA", "#EXT-X-I-FRAME-STREAM-INF")):
+                    attr_suffix = ".m3u8"
+                elif line.startswith("#EXT-X-MAP"):
+                    attr_suffix = ".mp4"
+                else:
+                    attr_suffix = ".ts"
+
                 # Rewrite URI="..." and url="..." attributes inside tags.
-                def wrap(mm):
+                def wrap(mm, suffix=attr_suffix):
                     raw = urljoin(base_url, mm.group(2))
                     if raw.startswith("http://127.0.0.1") or raw.startswith("https://127.0.0.1"):
                         return mm.group(1) + raw + mm.group(3)
-                    return mm.group(1) + f"http://127.0.0.1:{port}/_p/{_enc(raw)}" + mm.group(3)
+                    return mm.group(1) + f"http://127.0.0.1:{port}/_p/{_enc(raw)}{suffix}" + mm.group(3)
 
                 line = re.sub(r'(URI=")([^"]+)(")', wrap, line)
                 line = re.sub(r'(url=")([^"]+)(")', wrap, line)
                 out.append(line)
             elif line.strip():
-                out.append(repl(line.strip()))
+                out.append(repl(line.strip(), next_suffix))
             else:
                 out.append(line)
         return "\n".join(out)
@@ -383,6 +443,8 @@ def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_onl
             return urllib.request.urlopen(req, timeout=30)
 
         def do_GET(self):
+            global _PROXY_ACTIVITY
+            _PROXY_ACTIVITY = time.monotonic()
             try:
                 _play_log(f"GET {self.path}\n")
                 sub_uri = f"http://127.0.0.1:{port}/subs/eng.vtt"
@@ -399,21 +461,29 @@ def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_onl
                     self.wfile.write(sub_bytes)
                     return
                 if self.path.startswith("/_p/"):
-                    real = _dec(self.path[len("/_p/") :])
+                    token = self.path[len("/_p/") :]
+                    # The rewriter appends an ffmpeg-safe extension; base64url
+                    # tokens cannot contain '.', so everything from the first
+                    # dot on is that decoration.
+                    real = _dec(token.split(".", 1)[0])
                     with self._fetch(real) as resp:
                         ctype = resp.headers.get("Content-Type", "application/octet-stream")
                         body = resp.read()
                         # Rewrite nested playlists so their segments also proxy.
-                        if "mpegurl" in ctype or real.endswith(".m3u8") or real.endswith(".mpd"):
+                        # Some sources serve HLS under URLs without an .m3u8
+                        # suffix and a generic content type, so the body itself
+                        # decides whether this is a playlist.
+                        is_hls = "mpegurl" in ctype or real.endswith(".m3u8") or body.lstrip()[:7] == b"#EXTM3U"
+                        if is_hls or "dash" in ctype or real.endswith(".mpd"):
                             try:
                                 body = _rewrite_playlist(
                                     body.decode("utf-8", "replace"),
                                     real,
                                     strip_subs,
                                     audio_eng_only,
-                                    sub_uri if "mpegurl" in ctype or real.endswith(".m3u8") else None,
+                                    sub_uri if is_hls else None,
                                 ).encode()
-                                ctype = "application/vnd.apple.mpegurl" if real.endswith(".m3u8") else ctype
+                                ctype = "application/vnd.apple.mpegurl" if is_hls else ctype
                             except Exception:
                                 pass
                         self.send_response(resp.status)
@@ -427,16 +497,19 @@ def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_onl
                 with self._fetch(target_url) as resp:
                     ctype = resp.headers.get("Content-Type", "application/octet-stream")
                     body = resp.read()
-                    if "mpegurl" in ctype or target_url.endswith(".m3u8") or target_url.endswith(".mpd"):
+                    # See the /_p/ branch: the body decides whether this is a
+                    # playlist, since some HLS URLs carry no .m3u8 suffix.
+                    is_hls = "mpegurl" in ctype or target_url.endswith(".m3u8") or body.lstrip()[:7] == b"#EXTM3U"
+                    if is_hls or "dash" in ctype or target_url.endswith(".mpd"):
                         try:
                             body = _rewrite_playlist(
                                 body.decode("utf-8", "replace"),
                                 target_url,
                                 strip_subs,
                                 audio_eng_only,
-                                sub_uri if "mpegurl" in ctype or target_url.endswith(".m3u8") else None,
+                                sub_uri if is_hls else None,
                             ).encode()
-                            ctype = "application/vnd.apple.mpegurl" if target_url.endswith(".m3u8") else ctype
+                            ctype = "application/vnd.apple.mpegurl" if is_hls else ctype
                         except Exception:
                             pass
                     self.send_response(resp.status)
@@ -459,6 +532,69 @@ def _referer_proxy_url(target_url, referer=None, strip_subs=False, audio_eng_onl
     sub_bytes = sub_text.encode("utf-8") if sub_text else None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{port}/_p/{_enc(target_url)}"
+
+
+def _detached_proxy_url(
+    target_url, referer=None, strip_subs=False, audio_eng_only=False, sub_text=None, user_agent=None
+):
+    """Serve the stream from a separate process.
+
+    On Termux the player is another Android app launched through `am start`,
+    which returns immediately: the CLI typically exits (or Android freezes
+    it) while mpv is still playing. An in-process proxy dies at that moment
+    and the player stalls, so the proxy is spawned as a detached worker that
+    keeps serving until playback has been idle for a while."""
+    import json
+
+    cache_dir = os.path.join(os.path.expanduser("~"), ".cache", "cinnamon")
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        fd, cfg_path = tempfile.mkstemp(prefix="proxy-", suffix=".json", dir=cache_dir)
+        ready_path = cfg_path + ".url"
+        config = {
+            "target_url": target_url,
+            "referer": referer,
+            "strip_subs": strip_subs,
+            "audio_eng_only": audio_eng_only,
+            "sub_text": sub_text,
+            "user_agent": user_agent,
+            "ready_path": ready_path,
+        }
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(config, fh)
+        # Keep the worker's stderr around: a silent crash here would drop the
+        # proxy back in-process, where Termux backgrounding can kill playback.
+        log_path = os.path.join(cache_dir, "proxy-worker.log")
+        with open(log_path, "ab") as log_fh:
+            subprocess.Popen(
+                [sys.executable, "-m", "cinnamon.proxy_worker", cfg_path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log_fh,
+                start_new_session=True,
+                close_fds=True,
+            )
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if os.path.exists(ready_path):
+                with open(ready_path, encoding="utf-8") as fh:
+                    url = fh.read().strip()
+                os.unlink(ready_path)
+                if url:
+                    return url
+                break
+            time.sleep(0.05)
+    except OSError:
+        pass
+    # Fallback: keep serving in-process (works while the CLI stays alive).
+    return _referer_proxy_url(
+        target_url,
+        referer,
+        strip_subs=strip_subs,
+        audio_eng_only=audio_eng_only,
+        sub_text=sub_text,
+        user_agent=user_agent,
+    )
 
 
 def _probe_local_video(local_url, timeout=8.0):
@@ -580,12 +716,14 @@ def _launch(player_name, cmd, probe_url=None):
     raise PlayerLaunchError(player_name, msg)
 
 
-def play_vlc(url, title="", referer=None, subtitle_url=None, hide_subs=False):
+def play_vlc(url, title="", referer=None, subtitle_url=None, hide_subs=False, user_agent=None):
     exe = _vlc_path()
     if not exe:
         raise PlayerNotFoundError("vlc")
     if _in_termux():
-        return _termux_open(url, "vlc", referer=referer, subtitle_url=subtitle_url, hide_subs=hide_subs)
+        return _termux_open(
+            url, "vlc", referer=referer, subtitle_url=subtitle_url, hide_subs=hide_subs, user_agent=user_agent
+        )
     cmd = [
         exe,
         "--play-and-exit",
@@ -595,7 +733,9 @@ def play_vlc(url, title="", referer=None, subtitle_url=None, hide_subs=False):
         # VLC auto-loads same-directory subtitle files like mpv's sub-auto=all.
         "--no-sub-autodetect-file",
     ]
-    sub_text = _fetch_subtitle_text(subtitle_url) if subtitle_url else None
+    if user_agent:
+        cmd.append(f"--http-user-agent={user_agent}")
+    sub_text = _fetch_subtitle_text(subtitle_url, user_agent) if subtitle_url else None
     if subtitle_url and sub_text is None:
         raise PlayerLaunchError("vlc", "Subtitle download failed")
     if sub_text:
@@ -607,17 +747,21 @@ def play_vlc(url, title="", referer=None, subtitle_url=None, hide_subs=False):
         # VLC cannot attach per-request headers either, so the stream is
         # proxied like the mpv path: only English audio remains and embedded
         # subtitle tracks are replaced by the single English VTT.
-        url = _referer_proxy_url(url, referer, strip_subs=True, audio_eng_only=True, sub_text=sub_text)
+        url = _referer_proxy_url(
+            url, referer, strip_subs=True, audio_eng_only=True, sub_text=sub_text, user_agent=user_agent
+        )
     cmd.append(url)
     return _launch("VLC", cmd)
 
 
-def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
+def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False, user_agent=None):
     exe = _mpv_path()
     if not exe:
         raise PlayerNotFoundError("mpv")
     if _in_termux():
-        return _termux_open(url, "mpv", referer=referer, subtitle_url=subtitle_url, hide_subs=hide_subs)
+        return _termux_open(
+            url, "mpv", referer=referer, subtitle_url=subtitle_url, hide_subs=hide_subs, user_agent=user_agent
+        )
     cmd = [
         exe,
         f"--title={title}",
@@ -633,6 +777,8 @@ def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
         "--network-timeout=20",
         "--keep-open=no",
     ]
+    if user_agent:
+        cmd.append(f"--user-agent={user_agent}")
     if referer:
         # All Referer-gated CDNs (vidlink's bcdn/stormvv, vixsrc's segment
         # hosts — both Cloudflare-fronted) reject hotlinks lacking a
@@ -650,12 +796,14 @@ def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
             cmd.append(f"--http-header-fields=Referer:{referer}")
             probe_url = None
         else:
-            url = _referer_proxy_url(url, referer, strip_subs=bool(subtitle_url), audio_eng_only=True)
+            url = _referer_proxy_url(
+                url, referer, strip_subs=bool(subtitle_url), audio_eng_only=True, user_agent=user_agent
+            )
             probe_url = url
     else:
         probe_url = None
     if subtitle_url:
-        sub_path = _download_subtitle(subtitle_url)
+        sub_path = _download_subtitle(subtitle_url, user_agent)
         cmd += [f"--sub-file={sub_path}", "--slang=eng"]
         # The stream's embedded subtitle tracks are stripped from the master
         # playlist (via the proxy above) so the external English VTT is the
@@ -671,13 +819,13 @@ def play_mpv(url, title="", referer=None, subtitle_url=None, hide_subs=False):
     return _launch("mpv", cmd, probe_url=probe_url)
 
 
-def _fetch_subtitle_text(url):
+def _fetch_subtitle_text(url, user_agent=None):
     """Fetch a subtitle file's text (English VTT from the scraper), or None
     on any failure — callers degrade to no-subtitles rather than crash."""
     import requests
 
     try:
-        r = requests.get(url, timeout=15, headers={"User-Agent": DEFAULT_UA})
+        r = requests.get(url, timeout=15, headers={"User-Agent": user_agent or DEFAULT_UA})
         r.raise_for_status()
         content = r.text
         return content[1:] if content.startswith("\ufeff") else content
@@ -696,14 +844,14 @@ def _subtitle_file(content):
     return path
 
 
-def _download_subtitle(url):
-    content = _fetch_subtitle_text(url)
+def _download_subtitle(url, user_agent=None):
+    content = _fetch_subtitle_text(url, user_agent)
     if content is None:
         raise PlayerLaunchError("mpv", "Subtitle download failed")
     return _subtitle_file(content)
 
 
-def download_video(url, title="", referer=None, output_dir=".", track_id=None):
+def download_video(url, title="", referer=None, output_dir=".", track_id=None, user_agent=None):
     """Download an HLS stream using yt-dlp with a clean progress bar."""
     from .downloads import update as _track_update
 
@@ -744,6 +892,8 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
     ]
     if referer:
         cmd += ["--referer", referer]
+    if user_agent:
+        cmd += ["--user-agent", user_agent]
     cmd.append(url)
 
     if track_id:
@@ -819,21 +969,31 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None):
         raise
 
 
-def play(url, title="", player="auto", season=None, episode=None, referer=None, subtitle_url=None, hide_subs=False):
+def play(
+    url,
+    title="",
+    player="auto",
+    season=None,
+    episode=None,
+    referer=None,
+    subtitle_url=None,
+    hide_subs=False,
+    user_agent=None,
+):
     if player == "auto":
         mpv = _mpv_path()
         vlc = _vlc_path()
         if mpv:
             try:
-                return play_mpv(url, title, referer, subtitle_url, hide_subs)
+                return play_mpv(url, title, referer, subtitle_url, hide_subs, user_agent)
             except PlayerLaunchError:
                 if not vlc:
                     raise
         if vlc:
-            return play_vlc(url, title, referer, subtitle_url, hide_subs)
+            return play_vlc(url, title, referer, subtitle_url, hide_subs, user_agent)
         raise PlayerNotFoundError("auto")
     if player == "vlc":
-        return play_vlc(url, title, referer, subtitle_url, hide_subs)
+        return play_vlc(url, title, referer, subtitle_url, hide_subs, user_agent)
     if player == "mpv":
-        return play_mpv(url, title, referer, subtitle_url, hide_subs)
+        return play_mpv(url, title, referer, subtitle_url, hide_subs, user_agent)
     raise ValueError(f"Unknown player: {player}. Use vlc, mpv, or auto.")

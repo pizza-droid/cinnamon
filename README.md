@@ -46,7 +46,7 @@ cinnamon anime "Chainsaw Man"
 ```
 
 By default you'll be asked whether to watch sub or dub. Skip the prompt with
-`-sub` / `-dub`:
+`--sub` / `--dub`:
 
 ```bash
 cinnamon anime "Chainsaw Man" --sub
@@ -59,7 +59,14 @@ you can also run it like this:
 ```bash
 cinnamon Inception
 cinnamon Breaking bad
-cinnamon chainsaw man # Not reccomended to search an anime like this
+cinnamon Chainsaw man # Not reccomended to search anime like this
+
+
+# Or like this
+cin Inception
+cin Breaking bad
+cin anime Chainsaw man
+
 ```
 
 ### Download episodes
@@ -126,8 +133,12 @@ cinnamon search "Breaking Bad" -d -e 1-5
 | `dulo` | TV shows & movies from dulo.cx (own Cloudflare worker CDN, HLS) |
 | `cornclick` | TV shows & movies from cornclick.com (direct HLS via CDN proxy) |
 | `pressplayz` | TV shows & movies from vidspark.to (pressplayz's main server; limited catalog) |
+| `rive` | TV shows & movies from RiveStream (aggregated providers, HLS) |
+| `vidnest` | TV shows & movies from VidNest (TMDB ids, English-first HLS) |
 | `anime` | Anime from anidb.app (HLS, sub & dub) |
 | `anikoto` | Anime from anikototv.to (HLS, sub & dub, auto-fallback for anime) |
+| `allanime` | Anime from AllAnime (large library, sub & dub, auto-fallback) |
+| `miruro` | Anime from Miruro (large library, sub & dub, auto-fallback) |
 
 ---
 

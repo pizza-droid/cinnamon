@@ -515,11 +515,12 @@ def resume():
         _print_error("Cannot resume this download entry (no URL).")
         return
     referer = d.get("referer")
+    user_agent = d.get("user_agent")
 
     _track_update(track_id, status="queued")
 
     try:
-        download_video(url, title=title, referer=referer, track_id=track_id)
+        download_video(url, title=title, referer=referer, track_id=track_id, user_agent=user_agent)
     except PlayerNotFoundError:
         _print_error(f"yt-dlp not found. Install it with: {ytdlp_install_hint()}")
         _track_update(track_id, status="interrupted")

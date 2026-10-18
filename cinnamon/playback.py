@@ -155,7 +155,9 @@ def _play_with_menu(
         try:
             for ep_num in range(ep_start, ep_end + 1):
                 ep_name = f"S{season_num:02d}E{ep_num:02d}"
-                _resolve_and_play(
+                # _save_history needs the scraper that actually played, not the
+                # requested one (the fallback chain may have moved on).
+                _proc, result, attempt_name = _resolve_and_play(
                     show,
                     season_num,
                     ep_num,
@@ -168,7 +170,7 @@ def _play_with_menu(
                     translation=translation,
                     range_track_id=range_track_id,
                 )
-                _save_history(ep_num)
+                _save_history(ep_num, attempt_name if result else None)
                 console.print()
         except KeyboardInterrupt:
             _track_update(range_track_id, status="interrupted")
@@ -258,7 +260,7 @@ def _effective_scraper_name(requested):
     return "nova"
 
 
-def _master_resolutions(m3u8_url, referer, timeout=6):
+def _master_resolutions(m3u8_url, referer, timeout=6, user_agent=None):
     """Parse the qualities an m3u8 master actually offers.
 
     Returns [(480, "480p"), (720, "720p"), ...] sorted ascending, or [] when
@@ -269,7 +271,7 @@ def _master_resolutions(m3u8_url, referer, timeout=6):
             urlopen(
                 Request(
                     m3u8_url,
-                    headers={"User-Agent": DEFAULT_UA, "Referer": referer or ""},
+                    headers={"User-Agent": user_agent or DEFAULT_UA, "Referer": referer or ""},
                 ),
                 timeout=timeout,
             )
@@ -306,7 +308,7 @@ def _choose_quality(result, current):
     carry 1080p (e.g. dulo), letting users select a quality that does not
     exist. The master playlist of the resolved stream defines the choices."""
     options = ["best", "worst"]
-    for _height, name in _master_resolutions(result.m3u8_url, result.referer):
+    for _height, name in _master_resolutions(result.m3u8_url, result.referer, user_agent=result.user_agent):
         if name not in options:
             options.append(name)
     default = current if current in options else "best"
@@ -451,10 +453,17 @@ def _resolve_and_play(
                     "episode": ep_num,
                     "quality": quality,
                     "referer": result.referer,
+                    "user_agent": result.user_agent,
                 }
             )
         try:
-            download_video(result.m3u8_url, title=result.title, referer=result.referer, track_id=track_id)
+            download_video(
+                result.m3u8_url,
+                title=result.title,
+                referer=result.referer,
+                track_id=track_id,
+                user_agent=result.user_agent,
+            )
         except PlayerNotFoundError:
             _print_error(f"yt-dlp not found. Install it with: {ytdlp_install_hint()}")
             from .downloads import remove as _track_remove
@@ -482,6 +491,7 @@ def _resolve_and_play(
                 referer=result.referer,
                 subtitle_url=result.subtitle_url,
                 hide_subs=result.hide_subs,
+                user_agent=result.user_agent,
             ),
             result,
             scraper_name,

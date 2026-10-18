@@ -386,6 +386,14 @@ class _Resp:
     def json(self):
         return _json.loads(self.text)
 
+    def iter_content(self, chunk_size):
+        data = self.text.encode("utf-8")
+        for i in range(0, len(data), chunk_size):
+            yield data[i : i + chunk_size]
+
+    def close(self):
+        pass
+
 
 class _FakeSession:
     """Canned responses for the scraper HTTP calls (no network)."""
@@ -547,6 +555,82 @@ def test_pressplayz_resolve_movie():
     assert res.subtitle_url == "https://vidspark.to/subs/en.vtt", res.subtitle_url
 
 
+def test_pressplayz_restricted_edge_retried():
+    """One pressplayz CDN edge answers every segment with Cloudflare's tiny
+    ToS placeholder (same bytes for all segments) while the other serves real
+    multi-megabyte fragments. Resolve must skip the restricted edge and
+    re-ask the API instead of handing the player a stream that never plays."""
+    import cinnamon.scrapers.pressplayz as sp
+
+    class _EdgeSession:
+        def __init__(self):
+            self.headers = {}
+            self.api_calls = 0
+
+        def get(self, url, stream=False, **kw):
+            if "/api/vidora/" in url:
+                self.api_calls += 1
+                master = "https://cdn.bad/master.m3u8" if self.api_calls == 1 else "https://cdn.good/master.m3u8"
+                return _Resp(_json.dumps({"result": True, "sources": [{"url": master, "quality": "1080p"}]}))
+            if url.endswith("master.m3u8"):
+                return _Resp("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nchild.m3u8\n")
+            if url.endswith("child.m3u8"):
+                name = "place.ts" if "bad" in url else "seg0.ts"
+                return _Resp(f"#EXTM3U\n#EXTINF:4.0,\n{name}\n")
+            if url.endswith("place.ts"):
+                return _Resp("x" * 100)  # stub: EOF far below the probe cap
+            if url.endswith("seg0.ts"):
+                return _Resp("x" * 40000)  # live: read reaches the probe cap
+            return _Resp("", status=404)
+
+        def post(self, url, **kw):
+            return _Resp("{}")
+
+    session = _EdgeSession()
+    sp.requests.Session = lambda: session
+    res = sp.PressPlayzScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
+    assert res.m3u8_url == "https://cdn.good/master.m3u8", res.m3u8_url
+    assert session.api_calls == 2, session.api_calls
+    print("[ ok ] restricted pressplayz edge skipped, live edge used on retry")
+
+
+def test_range_download_saves_history_with_played_scraper():
+    """Range downloads must pass the scraper that actually played to
+    _save_history: the loop briefly called it with one argument after
+    _save_history grew a played_scraper parameter, crashing the CLI right
+    after a finished download."""
+    import cinnamon.downloads as dl
+    import cinnamon.history as hist
+    import cinnamon.playback as pb
+
+    saved = []
+    resolved = []
+    orig = (pb._resolve_and_play, hist.set_history, dl.create, dl.update)
+
+    class _Result:
+        title = "X S01E01"
+        subtitle_url = None
+        hide_subs = False
+        m3u8_url = "https://cdn/x.m3u8"
+
+    def fake_resolve(show, season, ep, name, scraper, player, quality, info_only, download, **kw):
+        resolved.append((season, ep, download))
+        return None, _Result(), "pressplayz"
+
+    pb._resolve_and_play = fake_resolve
+    hist.set_history = lambda *a, **kw: saved.append(kw.get("scraper"))
+    dl.create = lambda data: 1
+    dl.update = lambda *a, **kw: None
+    try:
+        pb._play_with_menu({"name": "X", "id": 1}, 1, 1, 2, "S01E02", "", "auto", "best", False, download=True)
+    finally:
+        pb._resolve_and_play, hist.set_history, dl.create, dl.update = orig
+
+    assert resolved == [(1, 1, True), (1, 2, True)], resolved
+    assert saved == ["pressplayz", "pressplayz"], saved
+    print("[ ok ] range download records the played scraper in history")
+
+
 def test_pressplayz_not_encoded():
     import cinnamon.scrapers.pressplayz as sp
     from cinnamon.errors import ScraperNoStreamError
@@ -636,6 +720,286 @@ _MASTER_ITA_AUDIO = (
 )
 
 
+# --------------------------------------------------------------------------
+# new scrapers: rive / allanime / miruro offline tests
+# --------------------------------------------------------------------------
+
+
+def test_rive_resolve_movie():
+    import urllib.parse as _up
+
+    import cinnamon.scrapers.rive as sr
+
+    proxy_url = "https://proxy.valhallastream.com/m3u8?" + _up.urlencode(
+        {
+            "url": "https://img.rousav.tech/media/abc/index.m3u8",
+            "headers": _json.dumps({"Referer": "https://bingr.one/", "Origin": "https://bingr.one"}),
+        }
+    )
+    _fake_requests(
+        sr,
+        routes={
+            "https://scrapper.rivestream.app/api/providers": '{"data": ["apogee", "vanguard"]}',
+            "https://scrapper.rivestream.app/api/provider": _json.dumps(
+                {"data": {"sources": [{"quality": "1080p", "url": proxy_url}]}}
+            ),
+        },
+    )
+    res = sr.RiveScraper().resolve({"show": "Inception", "tv_id": 27205, "media_type": "movie"})
+    assert res.m3u8_url == "https://img.rousav.tech/media/abc/index.m3u8", res.m3u8_url
+    assert res.referer == "https://bingr.one/", res.referer
+    assert "Inception" in res.title
+    assert "1080p" in res.title
+    print("[ ok ] rive unwraps the valhallastream proxy and keeps the provider headers")
+
+
+def test_rive_resolve_tv():
+    import cinnamon.scrapers.rive as sr
+
+    _fake_requests(
+        sr,
+        routes={
+            "https://scrapper.rivestream.app/api/providers": '{"data": ["vanguard"]}',
+            "https://scrapper.rivestream.app/api/provider": _json.dumps(
+                {
+                    "data": {
+                        "sources": [{"quality": "4K HDR", "url": "https://lit.cheaptruckrepairs.cc/playlist/abc.m3u8"}]
+                    }
+                }
+            ),
+        },
+    )
+    res = sr.RiveScraper().resolve({"show": "BB", "tv_id": 1396, "media_type": "tv", "season": 1, "episode": 1})
+    assert res.m3u8_url == "https://lit.cheaptruckrepairs.cc/playlist/abc.m3u8"
+    assert "S01E01" in res.title
+    print("[ ok ] rive resolves a TV episode")
+
+
+def test_rive_no_sources():
+    import cinnamon.scrapers.rive as sr
+    from cinnamon.errors import ScraperNoStreamError
+
+    _fake_requests(
+        sr,
+        routes={
+            "https://scrapper.rivestream.app/api/providers": '{"data": ["apogee"]}',
+            "https://scrapper.rivestream.app/api/provider": '{"data": {"sources": []}}',
+        },
+    )
+    try:
+        sr.RiveScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
+        assert False, "expected ScraperNoStreamError"
+    except ScraperNoStreamError:
+        pass
+    print("[ ok ] rive raises when no provider carries a source")
+
+
+def _vidnest_envelope(secret, payload, nonce):
+    import base64 as _b64
+    import hashlib as _hl
+
+    from Crypto.Cipher import AES
+
+    key = _hl.sha256(f"{nonce}|{secret}".encode()).digest()
+    iv = b"vidnest-iv12"
+    cipher = AES.new(key, AES.MODE_GCM, nonce=iv)
+    ct, tag = cipher.encrypt_and_digest(_json.dumps(payload).encode())
+    blob = _b64.urlsafe_b64encode(iv + ct + tag).decode().rstrip("=")
+    return _json.dumps({"v": 2, "n": nonce, "d": blob})
+
+
+def test_vidnest_resolve_movie():
+    import cinnamon.scrapers.vidnest as sv
+
+    class _VidnestSession:
+        headers = {}
+
+        def get(self, url, **kw):
+            params = kw.get("params") or {}
+            if "allmovies" in url:
+                return _Resp(
+                    _vidnest_envelope(
+                        sv._SECRET,
+                        {
+                            "streams": [
+                                {
+                                    "language": "Hindi",
+                                    "url": "https://krico.example/hls/hindi",
+                                    "headers": {"Referer": "https://slast.example/"},
+                                },
+                                {
+                                    "language": "English",
+                                    "url": "https://krico.example/hls/english",
+                                    "headers": {"Referer": "https://slast.example/"},
+                                },
+                            ]
+                        },
+                        params.get("_n", ""),
+                    )
+                )
+            if "krico.example" in url:
+                return _Resp("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv.m3u8\n")
+            return _Resp("{}", 404)
+
+    sv.requests.Session = lambda: _VidnestSession()
+    res = sv.VidNestScraper().resolve({"show": "Inception", "tv_id": 27205, "media_type": "movie"})
+    assert res.m3u8_url == "https://krico.example/hls/english", res.m3u8_url
+    assert res.referer == "https://slast.example/"
+    assert "allmovies" in res.title
+    print("[ ok ] vidnest decrypts the GCM envelope and picks the English allmovies stream")
+
+
+def test_vidnest_allmovies_down():
+    """yflix/rogflix hand out blank-image slideshows that still look like
+    valid HLS, so vidnest must never fall back to them: a dead allmovies
+    means no stream at all."""
+    import cinnamon.scrapers.vidnest as sv
+    from cinnamon.errors import ScraperNoStreamError
+
+    class _VidnestSession:
+        headers = {}
+
+        def get(self, url, **kw):
+            return _Resp("{}", 503)
+
+    sv.requests.Session = lambda: _VidnestSession()
+    try:
+        sv.VidNestScraper().resolve({"show": "BB", "tv_id": 1396, "media_type": "tv", "season": 1, "episode": 1})
+        assert False, "expected ScraperNoStreamError"
+    except ScraperNoStreamError:
+        pass
+    print("[ ok ] vidnest raises when allmovies is down (no decoy fallbacks)")
+
+
+def test_allanime_resolve_anime():
+    import cinnamon.scrapers.allanime as sa
+
+    class _AllAnimeSession:
+        headers = {}
+
+        def post(self, url, **kw):
+            body = kw.get("json") or {}
+            variables = body.get("variables") or {}
+            if "episodeString" in variables:
+                return _Resp(
+                    _json.dumps(
+                        {
+                            "data": {
+                                "episode": {
+                                    "episodeString": "1",
+                                    "sourceUrls": [
+                                        {"sourceUrl": "https://allanime.day/clock/ak/1.json", "sourceName": "Ak"}
+                                    ],
+                                }
+                            }
+                        }
+                    )
+                )
+            return _Resp("{}")
+
+        def get(self, url, **kw):
+            if "clock" in url or "ak" in url:
+                return _Resp(
+                    _json.dumps(
+                        {
+                            "result": {
+                                "links": [{"link": "https://cdn.anime/stream.m3u8", "resolutionStr": "1080p"}],
+                                "headers": {"Referer": "https://allanime.day/"},
+                            }
+                        }
+                    )
+                )
+            return _Resp("{}", 404)
+
+    sa.requests.Session = _AllAnimeSession
+    res = sa.AllAnimeScraper().resolve({"show": "Frieren", "allanime_id": "abc123", "episode": 1, "translation": "sub"})
+    assert res.m3u8_url == "https://cdn.anime/stream.m3u8", res.m3u8_url
+    assert "Frieren" in res.title
+
+
+def test_allanime_no_episodes():
+    import cinnamon.scrapers.allanime as sa
+    from cinnamon.errors import ScraperNoStreamError
+
+    class _EmptySession:
+        headers = {}
+
+        def post(self, url, **kw):
+            return _Resp(_json.dumps({"data": {"episode": {"sourceUrls": []}}}))
+
+        def get(self, url, **kw):
+            return _Resp("{}", 404)
+
+    sa.requests.Session = _EmptySession
+    try:
+        sa.AllAnimeScraper().resolve({"show": "X", "allanime_id": "abc", "episode": 1})
+        assert False, "expected ScraperNoStreamError"
+    except ScraperNoStreamError:
+        pass
+
+
+def test_miruro_resolve_anime():
+    import cinnamon.scrapers.miruro as sm
+
+    fake = _FakeSession()
+    fake.routes = {
+        "https://miruro2-kappa.vercel.app/episodes/12345": _json.dumps(
+            [{"id": "ep1", "number": 1.0, "category": "sub", "title": "Ep 1"}]
+        ),
+    }
+    # The pipe API returns obfuscated data; mock it to return plain JSON
+    pipe_resp = {"streams": [{"url": "https://cdn.miruro/stream.m3u8", "type": "hls"}]}
+
+    def fake_get(url, **kw):
+        if "episodes" in url:
+            return _Resp(fake.routes.get(url, "{}"))
+        if "pipe" in url:
+            # Return plain JSON (the scraper handles both obfuscated and plain)
+            return _Resp(_json.dumps(pipe_resp))
+        return _Resp("{}", 404)
+
+    class _MiruroSession:
+        headers = {}
+
+        def get(self, url, **kw):
+            return fake_get(url, **kw)
+
+    sm.requests.Session = _MiruroSession
+    res = sm.MiruroScraper().resolve({"show": "Frieren", "anilist_id": 12345, "episode": 1, "translation": "sub"})
+    assert res.m3u8_url == "https://cdn.miruro/stream.m3u8", res.m3u8_url
+    assert "Frieren" in res.title
+
+
+def test_miruro_no_episodes():
+    import cinnamon.scrapers.miruro as sm
+    from cinnamon.errors import ScraperNoStreamError
+
+    class _EmptySession:
+        headers = {}
+
+        def get(self, url, **kw):
+            return _Resp("[]")
+
+    sm.requests.Session = _EmptySession
+    try:
+        sm.MiruroScraper().resolve({"show": "X", "anilist_id": 99999, "episode": 1})
+        assert False, "expected ScraperNoStreamError"
+    except ScraperNoStreamError:
+        pass
+
+
+def test_miruro_deobfuscate():
+    import cinnamon.scrapers.miruro as sm
+
+    # Round-trip: obfuscate then deobfuscate
+    original = {"episodeId": "ep1", "category": "sub"}
+    payload = sm._obfuscate_payload(original)
+    assert isinstance(payload, str)
+    decrypted = sm._deobfuscate_response(payload.encode())
+    parsed = _json.loads(decrypted)
+    assert parsed == original
+
+
 def test_player_mpv_subtitle_flags():
     """play_mpv must pass --sid=no when hide_subs is set (vixsrc's Italian
     embedded track must never auto-play), --sub-file + --slang=eng for the
@@ -654,7 +1018,7 @@ def test_player_mpv_subtitle_flags():
     sp._mpv_path = lambda: "mpv"
     sp._in_termux = lambda: False
     sp._launch = fake_launch
-    sp._download_subtitle = lambda url: "/tmp/cinnamon_sub_eng_1.vtt"
+    sp._download_subtitle = lambda url, user_agent=None: "/tmp/cinnamon_sub_eng_1.vtt"
     try:
         sp.play_mpv("https://x/1.m3u8", "T", hide_subs=True)
         assert "--sid=no" in captured["cmd"]
@@ -671,6 +1035,11 @@ def test_player_mpv_subtitle_flags():
         assert "--subs-with-matching-audio=yes" in captured["cmd"]
         assert "--sid=no" not in captured["cmd"]
         assert "--sub-auto=no" in captured["cmd"]
+
+        # A scraper-supplied UA must reach mpv's own fetches when the stream
+        # is played directly.
+        sp.play_mpv("https://x/1.m3u8", "T", user_agent="Mozilla/9.0 Test")
+        assert "--user-agent=Mozilla/9.0 Test" in captured["cmd"]
     finally:
         sp._mpv_path, sp._in_termux, sp._launch, sp._download_subtitle = orig_path, orig_termux, orig_launch, orig_dl
 
@@ -801,8 +1170,8 @@ def test_player_vlc_flags():
     sp._vlc_path = lambda: "/usr/bin/vlc"
     calls = []
     sp._launch = lambda name, cmd, **kw: calls.append((name, cmd))
-    sp._download_subtitle = lambda url: "/tmp/cinnamon_sub_eng_xxx.vtt"
-    sp._fetch_subtitle_text = lambda url: "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nhi"
+    sp._download_subtitle = lambda url, user_agent=None: "/tmp/cinnamon_sub_eng_xxx.vtt"
+    sp._fetch_subtitle_text = lambda url, user_agent=None: "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nhi"
     sp._subtitle_file = lambda content: "/tmp/cinnamon_sub_eng_xxx.vtt"
     try:
         sp.play_vlc("https://x/master.m3u8", title="T", referer="https://ref/", subtitle_url="https://x/s.vtt")
@@ -1181,9 +1550,161 @@ def test_proxy_origin_header_policy():
         srv.shutdown()
 
 
+def test_proxy_sniffs_playlist_without_suffix():
+    """Sources like nova serve HLS from extension-less URLs with a
+    generic content type (/_stream?id=...). The proxy must recognise the
+    playlist from its #EXTM3U body and rewrite the child URLs through itself,
+    otherwise the player requests them directly and playback dies. Rewritten
+    URLs also carry an ffmpeg-safe suffix (nested playlists .m3u8) because
+    ffmpeg's HLS demuxer rejects segment URLs whose extension is not in
+    hls.c's allowed_segment_extensions list."""
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import cinnamon.player as sp
+
+    class _Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nchild.m3u8\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        proxy = sp._referer_proxy_url(f"http://127.0.0.1:{port}/stream?id=abc", "https://ref.example/")
+        with urllib.request.urlopen(urllib.request.Request(proxy), timeout=15) as resp:
+            body = resp.read().decode()
+            ctype = resp.headers.get("Content-Type", "")
+        assert body.startswith("#EXTM3U"), body
+        assert "http://127.0.0.1" in body, body
+        assert "child.m3u8\n" not in body, body
+        assert "mpegurl" in ctype, ctype
+        child_line = [ln for ln in body.splitlines() if ln and not ln.startswith("#")]
+        assert child_line and child_line[0].endswith(".m3u8"), body
+        print("[ ok ] proxy sniffs #EXTM3U bodies and decorates nested playlists .m3u8")
+    finally:
+        srv.shutdown()
+
+
+def test_proxy_decorates_urls_for_ffmpeg():
+    """Obfuscated upstream extensions (.js/.jpg/.html segments) and
+    extension-less localhost tokens are both rejected by ffmpeg's HLS demuxer
+    (allowed_segment_extensions). The proxy must rewrite variant URLs with a
+    .m3u8 suffix, segment URLs with .ts, and still strip the decoration when
+    fetching them, so the raw bytes survive round-trips."""
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import cinnamon.player as sp
+
+    class _Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/master.m3u8":
+                body = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nmedia.js\n"
+            elif self.path == "/media.js":
+                body = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg.html\n#EXT-X-ENDLIST\n"
+            elif self.path == "/seg.html":
+                body = b"\x47" + b"\x00" * 187
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        proxy = sp._referer_proxy_url(f"http://127.0.0.1:{port}/master.m3u8")
+        with urllib.request.urlopen(urllib.request.Request(proxy), timeout=15) as resp:
+            master = resp.read().decode()
+        media_line = [ln for ln in master.splitlines() if ln and not ln.startswith("#")][0]
+        assert media_line.endswith(".m3u8"), master
+        with urllib.request.urlopen(urllib.request.Request(media_line), timeout=15) as resp:
+            media = resp.read().decode()
+        seg_line = [ln for ln in media.splitlines() if ln and not ln.startswith("#")][0]
+        assert seg_line.endswith(".ts"), media
+        with urllib.request.urlopen(urllib.request.Request(seg_line), timeout=15) as resp:
+            seg = resp.read()
+        assert seg == b"\x47" + b"\x00" * 187, "decoration must not corrupt segment fetches"
+        print("[ ok ] proxy decorates variants .m3u8 / segments .ts and strips it on fetch")
+    finally:
+        srv.shutdown()
+
+
+def test_detached_proxy_survives_cli_exit():
+    """On Termux the player is a separate app: the CLI exits as soon as
+    `am start` returns, so the proxy must live in a detached worker. Verify
+    the worker serves the rewritten playlist, then idles out on its own."""
+    import os
+    import threading
+    import time
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import cinnamon.player as sp
+
+    class _Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nchild.m3u8\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    orig_idle = os.environ.get("CINNAMON_PROXY_IDLE")
+    os.environ["CINNAMON_PROXY_IDLE"] = "2"
+    try:
+        url = sp._detached_proxy_url(f"http://127.0.0.1:{port}/master.m3u8", "https://ref.example/")
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=15) as resp:
+            body = resp.read().decode()
+        assert body.startswith("#EXTM3U") and "127.0.0.1" in body, body
+
+        # Stop touching the proxy: polling would refresh its idle timer. Wait
+        # past the 2 s limit, then a single probe must fail (worker exited).
+        time.sleep(4)
+        try:
+            urllib.request.urlopen(urllib.request.Request(url), timeout=2).read()
+            alive = True
+        except Exception:
+            alive = False
+        assert not alive, "detached proxy worker never idled out"
+        print("[ ok ] detached proxy worker serves the playlist and idles out")
+    finally:
+        if orig_idle is None:
+            os.environ.pop("CINNAMON_PROXY_IDLE", None)
+        else:
+            os.environ["CINNAMON_PROXY_IDLE"] = orig_idle
+        srv.shutdown()
+
+
 def test_wants_origin_hosts():
-    """_wants_origin must match only the vixsrc/vidlink family; nova/dulo/
-    cornclick/pressplayz edges must never receive an Origin header."""
+    """_wants_origin must match only the vixsrc/vidlink/rive family; nova/
+    dulo/cornclick/pressplayz edges must never receive an Origin header."""
     import cinnamon.player as sp
 
     for url in (
@@ -1192,6 +1713,9 @@ def test_wants_origin_hosts():
         "https://vidlink.pro/api/e/1",
         "https://bcdn.example/stream/1",
         "https://stormvv.example/hls/1.m3u8",
+        "https://img.rousav.tech/media/1/index.m3u8",
+        "https://img.animecurx.tech/tvshows/1/index.m3u8",
+        "https://lit.cheaptruckrepairs.cc/playlist/x.m3u8",
     ):
         assert sp._wants_origin(url), url
     for url in (
@@ -1289,7 +1813,7 @@ def test_choose_quality_only_real():
 
     old = (pb._master_resolutions, pb._select)
     try:
-        pb._master_resolutions = lambda url, referer: [(1080, "1080p")]
+        pb._master_resolutions = lambda url, referer, user_agent=None: [(1080, "1080p")]
         pb._select = fake_select
         res = ScraperResult(
             title="x",
@@ -1364,7 +1888,7 @@ def test_post_play_menu_skip_and_quality():
             {"name": "dulo", "description": "g", "builtin": True},
             {"name": "cornclick", "description": "h", "builtin": True},
         ]
-        pb._master_resolutions = lambda url, referer: []
+        pb._master_resolutions = lambda url, referer, user_agent=None: []
         pb._select = fake_select
         pb.play = lambda *a, **k: (plays.append(a), _Proc())[1]
 
@@ -1520,9 +2044,21 @@ def main():
     test_dulo_session_403()
     test_nova_resolve_tv_with_subtitle()
     test_pressplayz_resolve_movie()
+    test_pressplayz_restricted_edge_retried()
+    test_range_download_saves_history_with_played_scraper()
     test_pressplayz_not_encoded()
     test_cornclick_resolve_unpacks_proxy()
     test_cornclick_no_sources()
+    test_rive_resolve_movie()
+    test_rive_resolve_tv()
+    test_rive_no_sources()
+    test_vidnest_resolve_movie()
+    test_vidnest_allmovies_down()
+    test_allanime_resolve_anime()
+    test_allanime_no_episodes()
+    test_miruro_resolve_anime()
+    test_miruro_no_episodes()
+    test_miruro_deobfuscate()
     test_player_mpv_subtitle_flags()
     test_player_strip_embedded_subtitles()
     test_player_audio_eng_only()
@@ -1535,6 +2071,9 @@ def main():
     test_audio_probe_fail_closed()
     test_config_default_scraper_falls_back()
     test_proxy_origin_header_policy()
+    test_proxy_sniffs_playlist_without_suffix()
+    test_proxy_decorates_urls_for_ffmpeg()
+    test_detached_proxy_survives_cli_exit()
     test_wants_origin_hosts()
     test_master_resolutions_parse()
     test_next_scraper_name()

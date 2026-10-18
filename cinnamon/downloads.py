@@ -49,6 +49,7 @@ def create(info):
         "episode": info.get("episode"),
         "quality": info.get("quality"),
         "referer": info.get("referer"),
+        "user_agent": info.get("user_agent"),
         "timestamp": time.time(),
         "status": "queued",
     }
