@@ -116,8 +116,16 @@ def _select(message, choices, default=None, **kwargs):
     """questionary.select with cinnamon's focus style applied.
 
     ESC acts as a back button: it aborts the prompt and returns the _BACK
-    sentinel so the caller can step back to the previous menu."""
+    sentinel so the caller can step back to the previous menu.
+
+    Pass ``use_search_filter=True`` for live type-to-filter lists; the filter
+    updates on every keystroke, so typing an episode number narrows the list
+    instantly."""
     kwargs.setdefault("pointer", _POINTER)
+    if kwargs.get("use_search_filter"):
+        # questionary refuses to combine search filtering with j/k navigation
+        # because those letters become filter input.
+        kwargs.setdefault("use_jk_keys", False)
     try:
         prompt = questionary.select(message, choices=choices, default=default, style=_q_style(), **kwargs)
         _bind_esc_back(prompt)

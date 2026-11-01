@@ -2,15 +2,19 @@ import questionary
 from rich.table import Table
 
 from .config import load_config
-from .embedapi import EmbedClient
-from .errors import MissingAPIKey, TMDBAuthError
+from .errors import MissingAPIKey, ScraperError, TMDBAuthError
+from .keyless import KeylessClient
 from .playback import (
     _interactive_episode_picker,
     _parse_episode,
     _play_movie,
     _play_with_menu,
+    _print_anime_counts,
+    _print_movie_no_counts,
+    _print_tv_counts,
     _run_anime_flow,
 )
+from .player import DEFAULT_UA
 from .tmdb import TMDBClient
 from .ui import _print_error, _print_info, _prompt, _resume_episode_prompt, _select, console
 
@@ -40,14 +44,19 @@ def _get_tmdb():
         return _tmdb_client_instance
     try:
         client = TMDBClient()
-        # Validate the key with a minimal request so a revoked/invalid key
-        # falls back to EmbedClient immediately instead of mid-search.
-        client.search_tv("a")
-        _tmdb_client_instance = client
-        return client
-    except (MissingAPIKey, TMDBAuthError):
-        _tmdb_client_instance = EmbedClient()
+    except MissingAPIKey:
+        # Keyless mode: 2embed first, Cinemeta when 2embed is down.
+        _tmdb_client_instance = KeylessClient()
         return _tmdb_client_instance
+    try:
+        # Validate the key with a minimal request so a revoked/invalid key
+        # falls back immediately instead of mid-search.
+        client.search_tv("a")
+    except TMDBAuthError:
+        _tmdb_client_instance = KeylessClient()
+        return _tmdb_client_instance
+    _tmdb_client_instance = client
+    return client
 
 
 # ---------------------------------------------------------------------------
@@ -323,23 +332,36 @@ def _show_search_history():
         pass
 
 
-def _find_show_anidb(session, show_dict):
-    """Try to find an anime on anidb using all available title variants
-    from an AniList result dict (english, romaji, native)."""
-    from .scrapers.anime import _find_show
+def _find_anime_source(session, show, show_name):
+    """Find the primary (HiAnime) or fallback (Anikoto) anime source.
 
-    titles = show_dict.get("title", {})
-    tried = set()
-    for key in ("english", "romaji", "native"):
-        name = titles.get(key)
-        if name:
-            lowered = name.lower().strip()
-            if lowered not in tried:
-                tried.add(lowered)
-                aid = _find_show(session, name)
-                if aid:
-                    return aid
-    return None
+    Returns ``(hianime_id, anikoto_id, episodes_detail)``; either id is None
+    when that source has no match, and episodes_detail is {} when none has a
+    usable episode list.
+    """
+    from .scrapers.anikoto import _anikoto_episodes, _find_show_anikoto, _find_show_anikoto_multi
+    from .scrapers.hianime import _find_show_hianime, _find_show_hianime_multi, _hianime_episodes
+
+    try:
+        hianime_id = _find_show_hianime_multi(session, show) or _find_show_hianime(session, show_name)
+        if hianime_id:
+            episodes = _hianime_episodes(session, hianime_id)
+            if episodes:
+                return hianime_id, None, episodes
+    except ScraperError:
+        # HiAnime is primary, but Anikoto is still a usable fallback when the
+        # site or one of its mirrors is down.
+        pass
+
+    try:
+        anikoto_id = _find_show_anikoto_multi(session, show) or _find_show_anikoto(session, show_name)
+        if anikoto_id:
+            episodes = _anikoto_episodes(session, anikoto_id)
+            if episodes:
+                return None, anikoto_id, episodes
+    except ScraperError:
+        pass
+    return None, None, {}
 
 
 def _handle_anime_selection(
@@ -351,38 +373,32 @@ def _handle_anime_selection(
     info_only: bool,
     download: bool,
     scraper: str | None,
+    counts_only: bool = False,
 ):
-    """Route an anime result through the anime flow (anidb with anikoto
+    """Route an anime result through the anime flow (HiAnime with Anikoto
     fallback)."""
     import requests as _req
 
-    from .scrapers.anikoto import _anikoto_episodes, _find_show_anikoto, _find_show_anikoto_multi
-    from .scrapers.anime import _anidb_episodes, _find_show
-
     show_name = _format_search_result(show)[0]
 
+    if counts_only and show.get("format") == "MOVIE":
+        _print_movie_no_counts(show_name)
+        return None
+
     session = _req.Session()
-    session.headers.update({"User-Agent": "Mozilla/5.0"})
+    session.headers.update({"User-Agent": DEFAULT_UA})
 
-    anidb_id = _find_show(session, show_name)
-    if not anidb_id:
-        anidb_id = _find_show_anidb(session, show)
-
-    anikoto_id = None
-    episodes_detail = None
-    if anidb_id:
-        episodes_detail = _anidb_episodes(session, anidb_id)
-    if not episodes_detail:
-        anikoto_id = _find_show_anikoto_multi(session, show) or _find_show_anikoto(session, show_name)
-        if anikoto_id:
-            episodes_detail = _anikoto_episodes(session, anikoto_id)
-
-    if not anidb_id and not anikoto_id:
-        _print_error(f'No match for "{show_name}" on anidb or anikoto.')
+    hianime_id, anikoto_id, episodes_detail = _find_anime_source(session, show, show_name)
+    if not hianime_id and not anikoto_id:
+        _print_error(f'No match for "{show_name}" on HiAnime or Anikoto.')
         return
     if not episodes_detail:
         _print_error("No episode data from the anime source.")
         return
+
+    if counts_only:
+        _print_anime_counts(show_name, episodes_detail, season)
+        return None
 
     # Check history for resume
     if not ep_str:
@@ -398,8 +414,8 @@ def _handle_anime_selection(
         quality,
         info_only,
         download,
-        anidb_id=anidb_id,
         anilist_id=anilist_id,
+        hianime_id=hianime_id,
         anikoto_id=anikoto_id,
     )
 
@@ -413,6 +429,7 @@ def _handle_search_selection(
     info_only: bool,
     download: bool,
     scraper: str | None,
+    counts_only: bool = False,
 ):
     """Route a search result to the appropriate handler. Returns _BACK when
     the user pressed ESC all the way out of the detail pickers."""
@@ -421,11 +438,28 @@ def _handle_search_selection(
     tmdb = _get_tmdb()
 
     if mtype == "anime":
-        return _handle_anime_selection(show, season, ep_str, player, quality, info_only, download, scraper)
+        return _handle_anime_selection(
+            show,
+            season,
+            ep_str,
+            player,
+            quality,
+            info_only,
+            download,
+            scraper,
+            counts_only=counts_only,
+        )
 
     # TV or Movie from TMDB
     if mtype == "movie":
+        if counts_only:
+            _print_movie_no_counts(show.get("title") or show.get("name") or "Movie")
+            return None
         _play_movie(show, scraper, player, quality, info_only, download)
+        return None
+
+    if counts_only:
+        _print_tv_counts(tmdb, show, season)
         return None
 
     # TV show
@@ -433,8 +467,8 @@ def _handle_search_selection(
 
     # Auto-detect anime
     if scraper is None and _is_anime(show):
-        scraper = "anime"
-        _print_info("Detected anime — using [bold]anime[/bold] scraper")
+        scraper = "hianime"
+        _print_info("Detected anime — using [bold]hianime[/bold] scraper")
 
     if season is not None and ep_start is not None:
         _play_with_menu(

@@ -1,26 +1,19 @@
 """Anikoto (anikototv.to) anime scraper.
 
-Plain HTML + JSON endpoints, no JS crypto:
+Plain HTML + JSON endpoints, no browser needed:
 
   search     GET /filter?keyword={q}
   episodes   GET /ajax/episode/list/{animeId}        (X-Requested-With)
   servers    GET /ajax/server/list?servers={ids}     (X-Requested-With)
   embed      GET /ajax/server?get={linkId}           (X-Requested-With)
-  sources    GET {embed_origin}/stream/getSources?id={dataId}
+  sources    {embed_origin}/stream/getSources?id={dataId}
 
-The final m3u8 lives on rotating CDN hosts (megap.*.top/.buzz/.site, vidtub.*,
-...) — the stream chain re-resolves every time and servers are tried in order
-with fallback, since individual hosts die over time.
-
-Verified live (2026-08): search, episode list, server list, embed, getSources
-and m3u8 fetch all work without cookies, rate limiting or Cloudflare
-challenges; ~100 server resolutions across series/season/episode spread had
-zero failures.
+The final m3u8 lives on rotating CDN hosts.  Servers are tried in order with
+fallback; embed payloads (MegaPlay/ZokoAnime) are decoded by ``_embed``.
 """
 
 import re
 import time as _time
-from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -28,7 +21,10 @@ from urllib3.util.retry import Retry
 
 from ..errors import ScraperNetworkError, ScraperNoStreamError, ScraperParseError
 from ..player import DEFAULT_UA as UA
-from .anime import _normalize_name, _normalize_quotes, _simplify_query
+from ._embed import resolve_embed
+from ._names import normalize_name as _normalize_name
+from ._names import normalize_quotes as _normalize_quotes
+from ._names import simplify_query as _simplify_query
 from .base import BaseScraper, ScraperResult
 
 _BASE = "https://anikototv.to"
@@ -207,49 +203,13 @@ def _anikoto_embed(session, link_id):
 def _anikoto_sources(session, embed_url):
     """Resolve an embed page to (m3u8_url, subtitle_url, referer).
 
-    The embed page carries the player's data-id; the sources endpoint lives on
-    the same origin as the embed. Returns (None, None, referer) if the chain
-    cannot be walked."""
-    origin = _BASE
-    m_origin = re.match(r"https?://[^/]+", embed_url)
-    if m_origin:
-        origin = m_origin.group(0)
-
+    The embed page is handled by ``_embed.resolve_embed`` (ZokoAnime's XOR
+    payload or MegaPlay's AES source envelope). Returns (None, None,
+    referer) if the chain cannot be walked."""
     try:
-        resp = _get(session, embed_url, referer=_BASE + "/")
+        return resolve_embed(session, embed_url)
     except ScraperNetworkError:
-        return None, None, origin + "/"
-    html = resp.text
-
-    m = re.search(r'id="megaplay-player"[^>]*data-id="(\d+)"', html)
-    if not m:
-        m = re.search(r'data-id="(\d+)"', html)
-    if not m:
-        parts = urlparse(embed_url).path.split("/")
-        if len(parts) > 3 and parts[1] == "stream" and parts[3].isdigit():
-            data_id = parts[3]
-        else:
-            return None, None, origin + "/"
-    else:
-        data_id = m.group(1)
-
-    try:
-        data = _json(
-            session,
-            f"{origin}/stream/getSources?id={data_id}",
-            referer=origin + "/",
-        )
-    except (ScraperNetworkError, ScraperParseError):
-        return None, None, origin + "/"
-
-    sources = data.get("sources") or {}
-    m3u8 = sources.get("file") or ""
-    subtitle = ""
-    for track in data.get("tracks") or []:
-        if track.get("kind") in ("captions", "subtitles") and track.get("file"):
-            subtitle = track["file"]
-            break
-    return m3u8 or None, subtitle or None, origin + "/"
+        return None, None, ""
 
 
 def _m3u8_ok(session, url, referer):

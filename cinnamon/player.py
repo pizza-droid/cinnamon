@@ -1,3 +1,4 @@
+import glob
 import os
 import re
 import shutil
@@ -851,9 +852,75 @@ def _download_subtitle(url, user_agent=None):
     return _subtitle_file(content)
 
 
+_DOWNLOAD_PATH_PATTERNS = (
+    re.compile(r"\[download\] Destination: (.+?)\s*$"),
+    re.compile(r'\[Merger\] Merging formats into "(.+)"'),
+    re.compile(r"\[download\] (.+?) has already been downloaded"),
+    re.compile(r'\[EmbedSubtitle\] Embedding subtitles in "(.+)"'),
+)
+
+_DOWNLOAD_PROGRESS_RE = re.compile(
+    r"(?P<pct>\d+(?:\.\d+)?)%\s+of\s+~?\s*(?P<size>[\d.]+)\s*(?P<unit>\w+)"
+    r"(?:\s+at\s+(?P<speed>\S+(?:\s+B/s)?))?"
+    r"(?:\s+ETA\s+(?P<eta>\S+))?"
+)
+
+
+def _parse_download_progress(line):
+    """Return (percent, total size, speed, ETA) from a yt-dlp progress line."""
+    match = _DOWNLOAD_PROGRESS_RE.search(line)
+    if not match:
+        return None
+    return (
+        float(match.group("pct")),
+        f"{match.group('size')}{match.group('unit')}",
+        (match.group("speed") or "").strip(),
+        match.group("eta") or "",
+    )
+
+
+def _format_bytes(size):
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{int(value)} B" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
+def _find_downloaded_file(output_dir, safe, candidates):
+    """Pick the final media file from yt-dlp's destination/merge messages."""
+    for raw in reversed(candidates):
+        path = raw.strip().strip("\"'")
+        if not path:
+            continue
+        if not os.path.isabs(path):
+            path = os.path.abspath(path)
+        if os.path.isfile(path) and not path.endswith((".part", ".ytdl", ".temp")):
+            return path
+
+    folder = os.path.abspath(output_dir)
+    try:
+        matches = [
+            path
+            for path in glob.glob(os.path.join(folder, f"{safe}.*"))
+            if os.path.isfile(path) and not path.endswith((".part", ".ytdl", ".temp"))
+        ]
+    except OSError:
+        matches = []
+    if matches:
+        return max(matches, key=os.path.getmtime)
+    return None
+
+
 def download_video(url, title="", referer=None, output_dir=".", track_id=None, user_agent=None):
-    """Download an HLS stream using yt-dlp with a clean progress bar."""
+    """Download an HLS stream using yt-dlp with a themed progress bar."""
+    from rich.markup import escape
+    from rich.progress import BarColumn, Progress, TextColumn
+
+    from .config import get_theme
     from .downloads import update as _track_update
+    from .ui import _print_success, console
 
     exe = _ytdlp_path()
     if not exe:
@@ -866,6 +933,9 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None, u
         exe,
         "--no-mtime",
         "--no-warnings",
+        # Progress updates arrive immediately instead of being held back
+        # until a carriage-return-delimited line finally gets a newline.
+        "--newline",
         "-o",
         outtmpl,
         "--retries",
@@ -904,7 +974,9 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None, u
     if track_id:
         _track_update(track_id, status="downloading")
 
-    print(f"Downloading to {os.path.abspath(output_dir)}", file=sys.stderr)
+    theme = get_theme()
+    folder = os.path.abspath(output_dir)
+    console.print(f"  [{theme['dim']}]Saving to:[/] [{theme['accent2']}]{escape(folder)}[/]")
 
     proc = subprocess.Popen(
         cmd,
@@ -914,55 +986,77 @@ def download_video(url, title="", referer=None, output_dir=".", track_id=None, u
         bufsize=1,
     )
 
-    import re
+    progress = Progress(
+        TextColumn(f"  [{theme['accent']}]Downloading[/]"),
+        BarColumn(
+            bar_width=25,
+            style=theme["dim"],
+            complete_style=theme["accent"],
+            finished_style=theme["success"],
+        ),
+        TextColumn("[progress.percentage]{task.percentage:>5.1f}%", style=theme["accent"]),
+        TextColumn(f"[{theme['dim']}]{{task.fields[size]}}[/]"),
+        TextColumn(f"[{theme['accent2']}]{{task.fields[speed]}}[/]"),
+        TextColumn(f"[{theme['dim']}]{{task.fields[eta]}}[/]"),
+        console=console,
+        transient=True,
+    )
 
-    last_pct = -1
     last_error = ""
+    candidates = []
     try:
-        for line in proc.stdout:
-            if "[download]" in line:
-                m = re.search(r"(\d+\.?\d*)%\s+of\s+~?\s*([\d.]+)(\w+).*ETA\s+(\S+)", line)
-                if not m:
-                    m = re.search(r"(\d+\.?\d*)%\s+of\s+~?\s*([\d.]+)(\w+)", line)
-                if m:
-                    pct = float(m.group(1))
-                    if int(pct) == last_pct:
-                        continue
-                    last_pct = int(pct)
-                    size_val = float(m.group(2))
-                    unit = m.group(3)
-                    eta = m.group(4) if m.lastindex >= 4 else ""
-                    bar_width = 25
-                    filled = int(bar_width * pct / 100)
-                    bar = "█" * filled + "░" * (bar_width - filled)
-                    eta_str = f" ETA {eta}" if eta else ""
-                    print(
-                        f"\r  {bar}  {pct:>5.1f}%  {size_val:.1f}{unit}{eta_str}    ",
-                        end="",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                else:
-                    print(f"\r  {line.rstrip():<50}", file=sys.stderr, flush=True)
-            elif "ERROR:" in line or "WARNING:" in line or "error:" in line:
-                last_error = line.strip()
-                print(f"  {line.rstrip()}", file=sys.stderr, flush=True)
+        with progress:
+            task = progress.add_task("Downloading", total=100, size="", speed="", eta="")
+            for line in proc.stdout:
+                stripped = line.rstrip()
+                for pattern in _DOWNLOAD_PATH_PATTERNS:
+                    match = pattern.search(stripped)
+                    if match:
+                        candidates.append(match.group(1))
+                        break
 
-        proc.wait()
-        print(file=sys.stderr)
+                if "ERROR:" in line or "WARNING:" in line or "error:" in line:
+                    last_error = stripped
+                    progress.console.print(f"  [{theme['error']}]{escape(stripped)}[/]")
+                elif "[download]" in line:
+                    update = _parse_download_progress(stripped)
+                    if update:
+                        pct, size_label, speed_label, eta_label = update
+                        progress.update(
+                            task,
+                            completed=min(pct, 100.0),
+                            size=size_label,
+                            speed=speed_label,
+                            eta=f"ETA {eta_label}" if eta_label else "",
+                        )
 
+            proc.wait()
+
+        final_path = _find_downloaded_file(output_dir, safe, candidates)
         if proc.returncode == 0:
             if track_id:
                 _track_update(track_id, status="completed")
-            print(f"  Done — {safe}", file=sys.stderr)
-        else:
-            detail = last_error or f"exit code {proc.returncode}"
-            if track_id:
-                _track_update(track_id, status="error")
-            raise PlayerLaunchError("yt-dlp", detail)
+            if final_path:
+                destination = escape(final_path)
+                detail = f"Saved to: {destination}"
+                try:
+                    detail += f"\nSize: {_format_bytes(os.path.getsize(final_path))}"
+                except OSError:
+                    pass
+            else:
+                detail = f"Saved in: {escape(folder)}"
+            _print_success(
+                f"Download complete!  [bold]{escape(title or safe)}[/bold]",
+                detail,
+            )
+            return final_path
+
+        detail = last_error or f"exit code {proc.returncode}"
+        if track_id:
+            _track_update(track_id, status="error")
+        raise PlayerLaunchError("yt-dlp", detail)
 
     except KeyboardInterrupt:
-        print(file=sys.stderr)
         if track_id:
             _track_update(track_id, status="interrupted")
         proc.kill()

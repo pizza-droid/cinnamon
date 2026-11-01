@@ -37,13 +37,16 @@ from .playback import (
     _pick_with_arrows,
     _play_movie,
     _play_with_menu,
+    _print_anime_counts,
+    _print_movie_no_counts,
+    _print_tv_counts,
     _resolve_and_play,
     _run_anime_flow,
 )
 from .player import download_video, play, ytdlp_install_hint
 from .scrapers import get_scraper, list_scrapers
 from .search import (
-    _find_show_anidb,
+    _find_anime_source,
     _get_tmdb,
     _handle_search_selection,
     _is_anime,
@@ -132,7 +135,8 @@ def cli(ctx, setup):
                 )
             )
             console.print()
-            console.print("  [dim]Search & watch will use an experimental proxy (no key needed).[/dim]")
+            console.print("  [dim]Search & watch use experimental 2embed metadata.[/dim]")
+            console.print("  [dim]Cinemeta is the backup metadata source (no key needed).[/dim]")
             console.print(
                 "  [dim]Optional: set a TMDB key later with [cyan]cinnamon config set-api-key <key>[/cyan].[/dim]"
             )
@@ -186,8 +190,14 @@ def setup_cmd():
 @click.option("-q", "--quality", help="Video quality: 480p, 720p, 1080p, best, worst")
 @click.option("-d", "--download", is_flag=True, help="Download instead of streaming")
 @click.option("--info-only", is_flag=True, help="Show the m3u8 URL without playing")
+@click.option(
+    "--count",
+    "counts_only",
+    is_flag=True,
+    help="Show season and episode counts (optionally for --season), then exit",
+)
 @_handle_errors
-def search(query, media_type, season, ep_str, scraper, player, quality, download, info_only):
+def search(query, media_type, season, ep_str, scraper, player, quality, download, info_only, counts_only):
     """Search for a show or movie, pick one, and watch it."""
     _check_for_updates()
 
@@ -207,7 +217,17 @@ def search(query, media_type, season, ep_str, scraper, player, quality, download
         if not show or show == _BACK:
             return
 
-        outcome = _handle_search_selection(show, season, ep_str, player, quality, info_only, download, scraper)
+        outcome = _handle_search_selection(
+            show,
+            season,
+            ep_str,
+            player,
+            quality,
+            info_only,
+            download,
+            scraper,
+            counts_only=counts_only,
+        )
         if outcome != _BACK:
             return
         # ESC unwound all the way out of the detail pickers — re-show results.
@@ -235,9 +255,15 @@ def search(query, media_type, season, ep_str, scraper, player, quality, download
 @click.option("--player", help="Player: vlc, mpv, or auto")
 @click.option("-d", "--download", is_flag=True, help="Download instead of streaming")
 @click.option("--info-only", is_flag=True, help="Show the m3u8 URL without playing")
+@click.option(
+    "--count",
+    "counts_only",
+    is_flag=True,
+    help="Show season and episode counts (optionally for --season), then exit",
+)
 @click.option("-q", "--quality", help="Video quality: 480p, 720p, 1080p, best, worst")
 @_handle_errors
-def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download, info_only, quality):
+def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download, info_only, counts_only, quality):
     """Browse episodes interactively and play one."""
     _check_for_updates()
 
@@ -252,15 +278,23 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
         except Exception:
             title = f"Movie {tmdb_id}"
         show = {"title": title, "id": tmdb_id}
+        if counts_only:
+            _print_movie_no_counts(title)
+            return
         _play_movie(show, scraper, player, quality, info_only, download)
         return
     if tmdb_id and media_type == "tv":
+        tmdb = _get_tmdb()
+        details = None
         try:
-            details = _get_tmdb().get_tv_details(tmdb_id)
+            details = tmdb.get_tv_details(tmdb_id)
             name = details.get("name", f"Show {tmdb_id}")
         except Exception:
             name = f"Show {tmdb_id}"
         show = {"name": name, "id": tmdb_id}
+        if counts_only:
+            _print_tv_counts(tmdb, show, season, details=details)
+            return
         if season is not None and ep_start is not None:
             _play_with_menu(
                 show,
@@ -276,7 +310,7 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
             )
         else:
             _interactive_episode_picker(
-                _get_tmdb(),
+                tmdb,
                 show,
                 scraper,
                 player,
@@ -294,7 +328,17 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
             show = _run_unified_search(query.strip().replace("'", ""))
             if not show or show == _BACK:
                 return
-            outcome = _handle_search_selection(show, season, ep_str, player, quality, info_only, download, scraper)
+            outcome = _handle_search_selection(
+                show,
+                season,
+                ep_str,
+                player,
+                quality,
+                info_only,
+                download,
+                scraper,
+                counts_only=counts_only,
+            )
             if outcome != _BACK:
                 return
 
@@ -313,6 +357,9 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
             if not show:
                 return
             if show == _BACK:
+                return
+            if counts_only:
+                _print_movie_no_counts(show.get("title") or show.get("name") or "Movie")
                 return
             _play_movie(show, scraper, player, quality, info_only, download)
             return
@@ -340,9 +387,12 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
                     return
                 if show == _BACK:
                     return
+            if counts_only:
+                _print_tv_counts(tmdb, show, season)
+                return
             if scraper is None and _is_anime(show):
-                scraper = "anime"
-                _print_info("Detected anime — using [bold]anime[/bold] scraper")
+                scraper = "hianime"
+                _print_info("Detected anime — using [bold]hianime[/bold] scraper")
             if season is not None and ep_start is not None:
                 _play_with_menu(
                     show,
@@ -381,7 +431,17 @@ def watch(query, tmdb_id, media_type, season, ep_str, scraper, player, download,
         show = _run_unified_search(query.replace("'", ""))
         if not show or show == _BACK:
             return
-        outcome = _handle_search_selection(show, season, ep_str, player, quality, info_only, download, scraper)
+        outcome = _handle_search_selection(
+            show,
+            season,
+            ep_str,
+            player,
+            quality,
+            info_only,
+            download,
+            scraper,
+            counts_only=counts_only,
+        )
         if outcome != _BACK:
             return
         # ESC unwound out of the detail pickers — re-show results.
@@ -430,6 +490,17 @@ def play_alias(url, player, title):
 # ---------------------------------------------------------------------------
 
 
+def _download_status_label(status, theme):
+    colors = {
+        "completed": theme["success"],
+        "error": theme["error"],
+        "downloading": theme["info"],
+        "interrupted": theme["accent2"],
+        "queued": theme["dim"],
+    }
+    return f"[{colors.get(status, theme['dim'])}]{status}[/]"
+
+
 @cli.command()
 @_handle_errors
 def resume():
@@ -443,13 +514,14 @@ def resume():
         _print_info("No interrupted downloads found.")
         return
 
+    theme = get_theme()
     console.print()
-    table = Table(border_style="dim")
-    table.add_column("#", style="cyan")
+    table = Table(border_style=theme["dim"])
+    table.add_column("#", style=theme["accent"])
     table.add_column("Title")
     table.add_column("Episodes")
-    table.add_column("Quality", style="yellow")
-    table.add_column("Progress", style="green")
+    table.add_column("Quality", style=theme["accent2"])
+    table.add_column("Status")
 
     resume_indices = []
     for i, d in enumerate(dls, 1):
@@ -459,20 +531,29 @@ def resume():
         if d.get("url") or (not d.get("url") and "-" in str(ep)):
             resume_indices.append(i)
         else:
-            ep_label += " [dim](can't resume)[/dim]"
-        table.add_row(str(i), d.get("title", "?"), ep_label, d.get("quality", "-"), "[yellow]interrupted[/yellow]")
+            ep_label += f" [{theme['dim']}](can't resume)[/{theme['dim']}]"
+        table.add_row(
+            str(i),
+            d.get("title", "?"),
+            ep_label,
+            d.get("quality", "-"),
+            _download_status_label("interrupted", theme),
+        )
 
     console.print(table)
 
     if not resume_indices:
-        console.print("  [dim]No resumable entries found.[/dim]")
-        if _prompt("  Remove these entries?", default="y").strip().lower() in ("y", "yes"):
+        console.print(f"  [{theme['dim']}]No resumable entries found.[/{theme['dim']}]")
+        if _prompt(f"  [{theme['dim']}]Remove these entries?[/{theme['dim']}]", default="y").strip().lower() in (
+            "y",
+            "yes",
+        ):
             for d in dls:
                 _track_remove(d["id"])
             _print_success("Cleaned up.")
         return
 
-    choice = _prompt("Resume which download?", default=str(resume_indices[0]))
+    choice = _prompt(f"[{theme['dim']}]Resume which download?[/{theme['dim']}]", default=str(resume_indices[0]))
     try:
         d = dls[int(choice) - 1]
     except (ValueError, IndexError):
@@ -492,7 +573,7 @@ def resume():
             _print_error("Invalid episode range in download entry.")
             return
         show_dict = {"name": title, "id": d.get("tv_id", 0)}
-        scraper = d.get("scraper", "anime")
+        scraper = d.get("scraper", "hianime")
         quality = d.get("quality")
         translation = d.get("translation") or None
         _track_update(track_id, status="queued")
@@ -522,10 +603,10 @@ def resume():
     try:
         download_video(url, title=title, referer=referer, track_id=track_id, user_agent=user_agent)
     except PlayerNotFoundError:
-        _print_error(f"yt-dlp not found. Install it with: {ytdlp_install_hint()}")
+        _print_error("yt-dlp not found.", f"Install it with: {ytdlp_install_hint()}")
         _track_update(track_id, status="interrupted")
     except PlayerLaunchError as e:
-        _print_error(str(e))
+        _print_error("Download failed.", str(e))
         _track_update(track_id, status="error")
     except KeyboardInterrupt:
         pass
@@ -544,6 +625,8 @@ def download():
 @download.command("list")
 def download_list():
     """Show all tracked downloads."""
+    import datetime
+
     from .downloads import list_all
     from .downloads import remove as _track_remove
 
@@ -552,36 +635,38 @@ def download_list():
         _print_info("No downloads tracked.")
         return
 
-    table = Table(border_style="dim")
-    table.add_column("ID", style="cyan")
+    theme = get_theme()
+    table = Table(border_style=theme["dim"])
+    table.add_column("ID", style=theme["accent"])
     table.add_column("Title")
     table.add_column("Episodes")
-    table.add_column("Quality", style="yellow")
+    table.add_column("Quality", style=theme["accent2"])
     table.add_column("Status")
-    table.add_column("Date")
+    table.add_column("Date", style=theme["dim"])
 
     for d in all_dls:
         ep = d.get("episode", "")
         season = d.get("season")
         ep_label = f"S{season}E{ep}" if season and ep else str(ep)
         ts = d.get("timestamp", 0)
-        import datetime
-
         date_label = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""
         table.add_row(
             d.get("id", "?"),
             d.get("title", "?"),
             ep_label,
             d.get("quality", "-"),
-            d.get("status", "?"),
+            _download_status_label(d.get("status", "?"), theme),
             date_label,
         )
 
     console.print(table)
 
-    if _prompt("Clear completed/interrupted?", default="n").strip().lower() in ("y", "yes"):
+    if _prompt(f"[{theme['dim']}]Clear completed/failed entries?[/{theme['dim']}]", default="n").strip().lower() in (
+        "y",
+        "yes",
+    ):
         for d in all_dls:
-            if d["status"] in ("completed", "error"):
+            if d.get("status") in ("completed", "error"):
                 _track_remove(d["id"])
         _print_success("Cleaned up.")
 
@@ -784,11 +869,17 @@ def scrapers():
 @click.option("--player", help="Player: vlc, mpv, or auto")
 @click.option("-q", "--quality", help="Video quality: 480p, 720p, 1080p, best, worst")
 @click.option("--info-only", is_flag=True, help="Show the stream URL without playing")
+@click.option(
+    "--count",
+    "counts_only",
+    is_flag=True,
+    help="Show season and episode counts (optionally for --season), then exit",
+)
 @click.option("--sub", "prefer_sub", is_flag=True, help="Prefer subtitled audio")
 @click.option("--dub", "prefer_dub", is_flag=True, help="Prefer dubbed audio")
 @_handle_errors
-def anime(query, season, ep_str, download, player, quality, info_only, prefer_sub, prefer_dub):
-    """Search anime via AniList (no API key needed) and stream from anidb."""
+def anime(query, season, ep_str, download, player, quality, info_only, counts_only, prefer_sub, prefer_dub):
+    """Search anime via AniList (no API key needed) and stream from HiAnime."""
     _check_for_updates()
 
     query_str = " ".join(query).replace("'", "") if query else None
@@ -843,53 +934,61 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
         show_name = _title(show)
         theme = get_theme()
 
+        if counts_only and show.get("format") == "MOVIE":
+            _print_movie_no_counts(show_name)
+            return
+
+        import requests as _req
+
+        from .player import DEFAULT_UA
+
+        session = _req.Session()
+        session.headers.update({"User-Agent": DEFAULT_UA})
+        hianime_id, anikoto_id, episodes_detail = _find_anime_source(session, show, show_name)
+
+        if counts_only:
+            _print_anime_counts(show_name, episodes_detail, season)
+            return
+
         if show.get("format") == "MOVIE":
             console.print(f"  [{theme['info']}]Anime movie — playing directly[/{theme['info']}]")
             show_dict = {"name": show_name, "id": 0}
+            if hianime_id:
+                show_dict["hianime_id"] = hianime_id
+            if anikoto_id:
+                show_dict["anikoto_id"] = anikoto_id
+            if not hianime_id and not anikoto_id:
+                _print_error(f'No match for "{show_name}" on HiAnime or Anikoto.')
+                return
 
             if prefer_sub and prefer_dub:
                 _print_info("Both --sub and --dub given; ignoring and asking.")
                 prefer_sub = prefer_dub = False
 
-            import requests as _req
+            translations = []
+            for key in episodes_detail:
+                if not episodes_detail[key]:
+                    continue
+                trans = key.split("|")[-1]
+                if trans not in translations:
+                    translations.append(trans)
+            tt = translations[0] if translations else "sub"
+            if prefer_sub and "sub" in translations:
+                tt = "sub"
+            elif prefer_dub and "dub" in translations:
+                tt = "dub"
+            elif len(translations) > 1:
+                tt = _select(
+                    "Translation:",
+                    choices=[questionary.Choice(title=k, value=k) for k in translations],
+                    default="sub",
+                )
+                if tt == _BACK or tt is None:
+                    return
+            elif translations:
+                console.print(f"  [dim]Only {tt} available[/dim]")
 
-            from .scrapers.anikoto import _anikoto_episodes, _find_show_anikoto, _find_show_anikoto_multi
-            from .scrapers.anime import _anidb_episodes, _find_show
-
-            session = _req.Session()
-            session.headers.update({"User-Agent": "Mozilla/5.0"})
-            anidb_id = _find_show(session, show_name)
-            if not anidb_id:
-                anidb_id = _find_show_anidb(session, show)
-            anikoto_id = None
-            tt = "sub"
-            tt_keys = []
-            if anidb_id:
-                show_dict["anidb_id"] = anidb_id
-                eps = _anidb_episodes(session, anidb_id)
-                tt_keys = [k for k in eps if eps[k]]
-            else:
-                anikoto_id = _find_show_anikoto_multi(session, show) or _find_show_anikoto(session, show_name)
-                if anikoto_id:
-                    show_dict["anikoto_id"] = anikoto_id
-                    eps = _anikoto_episodes(session, anikoto_id)
-                    tt_keys = [k for k in eps if eps[k]]
-            if tt_keys:
-                if prefer_sub and "sub" in tt_keys:
-                    tt = "sub"
-                elif prefer_dub and "dub" in tt_keys:
-                    tt = "dub"
-                elif "sub" in tt_keys and len(tt_keys) > 1:
-                    tt = _select(
-                        "Translation:", choices=[questionary.Choice(title=k, value=k) for k in tt_keys], default="sub"
-                    )
-                    if tt == _BACK or tt is None:
-                        return
-                else:
-                    tt = tt_keys[0]
-                    console.print(f"  [dim]Only {tt} available[/dim]")
-
-            movie_scraper = "anime" if anidb_id else "anikoto"
+            movie_scraper = "hianime" if hianime_id else "anikoto"
             proc, _movie_result, _movie_attempt = _resolve_and_play(
                 show_dict,
                 None,
@@ -912,29 +1011,8 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
         if not ep_str:
             ep_str = _resume_episode_prompt(show_name)
 
-        import requests as _req
-
-        from .scrapers.anikoto import _anikoto_episodes, _find_show_anikoto, _find_show_anikoto_multi
-        from .scrapers.anime import _anidb_episodes, _find_show
-
-        session = _req.Session()
-        session.headers.update({"User-Agent": "Mozilla/5.0"})
-
-        anidb_id = _find_show(session, show_name)
-        if not anidb_id:
-            anidb_id = _find_show_anidb(session, show)
-
-        anikoto_id = None
-        episodes_detail = None
-        if anidb_id:
-            episodes_detail = _anidb_episodes(session, anidb_id)
-        if not episodes_detail:
-            anikoto_id = _find_show_anikoto_multi(session, show) or _find_show_anikoto(session, show_name)
-            if anikoto_id:
-                episodes_detail = _anikoto_episodes(session, anikoto_id)
-
-        if not anidb_id and not anikoto_id:
-            _print_error(f'No match for "{show_name}" on anidb or anikoto.')
+        if not hianime_id and not anikoto_id:
+            _print_error(f'No match for "{show_name}" on HiAnime or Anikoto.')
             return
         if not episodes_detail:
             _print_error("No episode data from the anime source.")
@@ -954,8 +1032,8 @@ def anime(query, season, ep_str, download, player, quality, info_only, prefer_su
             info_only,
             download,
             translation=translation,
-            anidb_id=anidb_id,
             anilist_id=show.get("id"),
+            hianime_id=hianime_id,
             anikoto_id=anikoto_id,
         )
         if outcome != _BACK:

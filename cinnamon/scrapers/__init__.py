@@ -3,31 +3,24 @@ import inspect
 import os
 import sys
 
-from .allanime import AllAnimeScraper
 from .anikoto import AnikotoScraper
-from .anime import AnimeScraper
 from .base import BaseScraper
-from .cornclick import CornClickScraper
-from .dulo import DuloScraper
-from .miruro import MiruroScraper
+from .hianime import HiAnimeScraper
 from .nova import NovaScraper
 from .pressplayz import PressPlayzScraper
 from .rive import RiveScraper
 from .vidfast import VidFastScraper
-from .vidnest import VidNestScraper
 
+# Retired sources removed after their APIs went dark: dulo, cornclick,
+# vidnest, anime (anidb), allanime, miruro. Do not re-add them as fallbacks
+# unless a live resolve returns playable media segments again.
 _BUILTIN_SCRAPERS = [
     NovaScraper,
-    DuloScraper,
-    CornClickScraper,
     VidFastScraper,
     PressPlayzScraper,
     RiveScraper,
-    VidNestScraper,
-    AnimeScraper,
+    HiAnimeScraper,
     AnikotoScraper,
-    AllAnimeScraper,
-    MiruroScraper,
 ]
 
 

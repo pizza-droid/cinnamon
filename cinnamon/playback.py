@@ -5,6 +5,7 @@ import time
 from urllib.request import Request, urlopen
 
 import questionary
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
@@ -21,6 +22,13 @@ from .scrapers import get_scraper, list_scrapers
 from .ui import _BACK, _print_error, _print_info, _prompt, _select, console
 
 RESOLVE_TIMEOUT = 90
+
+# Episode-range downloads resolve the next episode while the current one
+# downloads. Keep the hand-off bounded so a stuck background resolve can never
+# block the range forever, and discard prefetched stream URLs that have been
+# waiting too long (signed CDN URLs can expire).
+PREFETCH_WAIT = 10.0
+PREFETCH_TTL = 600.0
 
 
 def _resolve_with_timeout(attempt, info):
@@ -130,6 +138,133 @@ def _parse_episode(ep_str):
     return start, None
 
 
+def _season_counts_from_details(details):
+    """Return [(season_number, episode_count_or_None), ...] from TV details."""
+    counts = []
+    raw = details.get("seasons")
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            number = item.get("season_number")
+            if not isinstance(number, int) or number <= 0:
+                continue
+            count = item.get("episode_count")
+            if count is not None:
+                try:
+                    count = int(count)
+                except (TypeError, ValueError):
+                    count = None
+            counts.append((number, count))
+    if counts:
+        return sorted(counts)
+
+    try:
+        total = int(details.get("number_of_seasons") or 0)
+    except (TypeError, ValueError):
+        total = 0
+    return [(number, None) for number in range(1, total + 1)]
+
+
+def _print_counts(title, seasons, season=None):
+    """Render the app's standard season/episode count panel and table."""
+    theme = get_theme()
+    total_episodes = sum(count or 0 for _, count in seasons)
+    safe_title = escape(title)
+    if season is None:
+        heading = f"[bold {theme['accent']}]{safe_title}[/bold {theme['accent']}]"
+        meta = f"[{theme['dim']}]Seasons:[/] {len(seasons)}   [{theme['dim']}]Episodes:[/] {total_episodes}"
+    else:
+        heading = f"[bold {theme['accent']}]{safe_title}[/bold {theme['accent']}]  [{theme['dim']}]— Season {season}[/]"
+        meta = f"[{theme['dim']}]Episodes:[/] {total_episodes}"
+    console.print(Panel(f"{heading}\n{meta}", border_style=theme["border"]))
+
+    if season is None and len(seasons) > 1:
+        table = Table(border_style="dim")
+        table.add_column("Season", style="cyan")
+        table.add_column("Episodes", justify="right")
+        for number, count in seasons:
+            table.add_row(f"Season {number}", str(count))
+        table.add_row("[dim]Total[/dim]", f"[bold]{total_episodes}[/bold]")
+        console.print(table)
+
+
+def _print_tv_counts(tmdb, show, season=None, details=None):
+    """Print TMDB season/episode totals for a TV show without resolving a stream."""
+    show_id = show.get("id")
+    title = show.get("name") or show.get("title") or f"Show {show_id}"
+    if show_id is None:
+        _print_error("No show id available for a count lookup.")
+        return
+
+    if details is None:
+        try:
+            details = tmdb.get_tv_details(show_id)
+        except TMDBNotFoundError:
+            _print_error(f"No metadata found for {title}.")
+            return
+
+    title = details.get("name") or title
+    counts = _season_counts_from_details(details)
+    if season is not None:
+        counts = [(number, count) for number, count in counts if number == season]
+        if not counts:
+            _print_error(f"Season {season} not found for {title}.")
+            return
+
+    resolved = []
+    for number, count in counts:
+        if count is None:
+            try:
+                season_data = tmdb.get_season_details(show_id, number)
+            except TMDBNotFoundError:
+                count = 0
+            else:
+                count = len(season_data.get("episodes") or [])
+        resolved.append((number, int(count or 0)))
+
+    if not resolved:
+        _print_error(f"No season data for {title}.")
+        return
+    _print_counts(title, resolved, season=season)
+
+
+def _print_anime_counts(show_name, episodes_detail, season=None):
+    """Count seasons/episodes available from the anime source."""
+    by_season = {}
+    for key, episodes in (episodes_detail or {}).items():
+        season_part = str(key).split("|", 1)[0]
+        try:
+            number = int(season_part)
+        except (TypeError, ValueError):
+            number = 1
+        if number <= 0:
+            continue
+        bucket = by_season.setdefault(number, set())
+        for episode in episodes or []:
+            try:
+                bucket.add(float(episode))
+            except (TypeError, ValueError):
+                pass
+
+    counts = [
+        (number, len(episodes))
+        for number, episodes in sorted(by_season.items())
+        if episodes and (season is None or number == season)
+    ]
+    if not counts:
+        if season is not None:
+            _print_error(f"Season {season} not found for {show_name}.")
+        else:
+            _print_error(f"No episode data for {show_name}.")
+        return
+    _print_counts(show_name, counts, season=season)
+
+
+def _print_movie_no_counts(title):
+    _print_info(escape(title), "Movies have no seasons or episodes.")
+
+
 def _play_with_menu(
     show,
     season_num,
@@ -179,9 +314,39 @@ def _play_with_menu(
         )
         from .downloads import update as _track_update
 
+        prefetch = None
+        prefetch_enabled = True
         try:
             for ep_num in range(ep_start, ep_end + 1):
                 ep_name = f"S{season_num:02d}E{ep_num:02d}"
+
+                resolved = None
+                if prefetch is not None:
+                    resolved = _consume_prefetch(prefetch, ep_name)
+                    if resolved is None:
+                        # A hung or failed background lookup means the network
+                        # is already struggling. Do not pile up more daemon
+                        # resolves; use the normal sequential path for the
+                        # rest of the range.
+                        prefetch_enabled = False
+                    prefetch = None
+
+                def _start_next_resolve(_result, _scraper_name, current=ep_num):
+                    nonlocal prefetch
+                    if not prefetch_enabled or current >= ep_end or prefetch is not None:
+                        return
+                    next_ep = current + 1
+                    prefetch = _ResolutionPrefetch(
+                        show,
+                        season_num,
+                        next_ep,
+                        f"S{season_num:02d}E{next_ep:02d}",
+                        scraper,
+                        quality,
+                        download,
+                        translation=translation,
+                    )
+
                 # _save_history needs the scraper that actually played, not the
                 # requested one (the fallback chain may have moved on).
                 _proc, result, attempt_name = _resolve_and_play(
@@ -196,12 +361,17 @@ def _play_with_menu(
                     download,
                     translation=translation,
                     range_track_id=range_track_id,
+                    resolved=resolved,
+                    on_resolved=_start_next_resolve if prefetch_enabled and ep_num < ep_end else None,
                 )
                 _save_history(ep_num, attempt_name if result else None)
                 console.print()
         except KeyboardInterrupt:
             _track_update(range_track_id, status="interrupted")
             raise
+        finally:
+            if prefetch is not None:
+                prefetch.cancel()
         _track_update(range_track_id, status="completed")
         return
 
@@ -321,8 +491,8 @@ def _next_scraper_name(used, requested=None):
     if not remaining:
         return None
     if requested:
-        if requested in ("anime", "anikoto"):
-            pair = "anikoto" if requested == "anime" else "anime"
+        if requested in ("hianime", "anikoto"):
+            pair = "anikoto" if requested == "hianime" else "hianime"
             return pair if pair in remaining else (requested if requested in remaining else None)
         return None
     return remaining[0]
@@ -332,8 +502,8 @@ def _choose_quality(result, current):
     """Menu of only the qualities the current stream offers (plus best/worst).
 
     The old hardcoded list advertised 480p/720p for sources whose masters only
-    carry 1080p (e.g. dulo), letting users select a quality that does not
-    exist. The master playlist of the resolved stream defines the choices."""
+    carry 1080p, letting users select a quality that does not exist. The master
+    playlist of the resolved stream defines the choices."""
     options = ["best", "worst"]
     for _height, name in _master_resolutions(result.m3u8_url, result.referer, user_agent=result.user_agent):
         if name not in options:
@@ -343,6 +513,191 @@ def _choose_quality(result, current):
         return _select("Quality", choices=options, default=default)
     except Exception:
         return Prompt.ask(f"Quality ({', '.join(options)})", default=default)
+
+
+def _resolve_episode(
+    show,
+    season_num,
+    ep_num,
+    ep_name,
+    scraper,
+    quality,
+    download,
+    translation=None,
+    skip_scrapers=None,
+    quiet=False,
+    cancel_event=None,
+):
+    """Resolve one episode without downloading or playing it.
+
+    Returns ``(result, scraper_name, error, error_detail)``. With ``quiet=True``
+    this prints nothing, so it can run in the range-download prefetch thread.
+    """
+    show_name = show.get("name", "?")
+    show_id = show["id"]
+
+    scraper_name = _effective_scraper_name(scraper)
+    if not scraper_name:
+        available = [s["name"] for s in list_scrapers()]
+        return (
+            None,
+            None,
+            f"Unknown scraper: [bold]{scraper}[/bold]",
+            f"Available: {', '.join(available)}",
+        )
+
+    # Fallback chain: try the chosen scraper, then every other scraper.
+    # Only auto-fallback when no scraper was explicitly requested. The anime
+    # pair (hianime <-> anikoto) always falls back to each other: HiAnime's
+    # mirror hosts rotate, so a show whose episode list came from one source
+    # may still need the other at resolve time.
+    excluded = set(skip_scrapers or ())
+    all_names = [s["name"] for s in list_scrapers() if s["name"] not in excluded]
+    if scraper:
+        fallback_names = [n for n in all_names if n == scraper_name]
+        if scraper_name in ("hianime", "anikoto"):
+            pair = "anikoto" if scraper_name == "hianime" else "hianime"
+            if pair in all_names:
+                fallback_names.append(pair)
+    else:
+        fallback_names = ([scraper_name] if scraper_name in all_names else []) + [
+            n for n in all_names if n != scraper_name
+        ]
+
+    if not quiet:
+        console.print()
+
+    last_error = None
+    for attempt_name in fallback_names:
+        if cancel_event is not None and cancel_event.is_set():
+            return (None, None, "Parallel resolve cancelled.", None)
+        attempt = get_scraper(attempt_name)
+        if not attempt:
+            continue
+        try:
+            info = {"show": show_name, "tv_id": show_id}
+            if season_num is not None:
+                info["season"] = season_num
+            if ep_num is not None:
+                info["episode"] = ep_num
+            else:
+                info["media_type"] = "movie"
+            if quality:
+                info["quality"] = quality
+            if translation:
+                info["translation"] = translation
+            if download:
+                info["download"] = True
+            if show.get("hianime_id"):
+                info["hianime_id"] = show["hianime_id"]
+            if show.get("anikoto_id"):
+                info["anikoto_id"] = show["anikoto_id"]
+            if quiet:
+                result = _resolve_with_timeout(attempt, info)
+            else:
+                with console.status(f"Resolving via [bold]{attempt_name}[/bold]...", spinner="dots"):
+                    result = _resolve_with_timeout(attempt, info)
+            if result:
+                if cancel_event is not None and cancel_event.is_set():
+                    return (None, None, "Parallel resolve cancelled.", None)
+                return (result, attempt_name, None, None)
+            last_error = f"Scraper [bold]{attempt_name}[/bold] returned nothing."
+        except concurrent.futures.TimeoutError:
+            last_error = f"Scraper [bold]{attempt_name}[/bold] timed out after {RESOLVE_TIMEOUT}s."
+        except ScraperError as e:
+            last_error = str(e)
+            continue
+        except Exception as e:
+            if quiet:
+                last_error = str(e)
+                continue
+            raise
+    return (None, None, last_error, None)
+
+
+class _ResolutionPrefetch:
+    """Resolve the next episode in a daemon thread while the current downloads."""
+
+    def __init__(
+        self,
+        show,
+        season_num,
+        ep_num,
+        ep_name,
+        scraper,
+        quality,
+        download,
+        translation=None,
+    ):
+        self.ep_num = ep_num
+        self.ep_name = ep_name
+        self.result = None
+        self.scraper_name = None
+        self.error = None
+        self.cancel_event = threading.Event()
+        self.done = threading.Event()
+        self.finished_at = None
+        self._args = (show, season_num, ep_num, ep_name, scraper, quality, download)
+        self._translation = translation
+        self._thread = threading.Thread(target=self._run, daemon=True, name=f"resolve-{ep_name}")
+        self._thread.start()
+
+    def _run(self):
+        try:
+            self.result, self.scraper_name, self.error, _ = _resolve_episode(
+                *self._args,
+                translation=self._translation,
+                quiet=True,
+                cancel_event=self.cancel_event,
+            )
+        except BaseException as exc:
+            self.error = str(exc) or exc.__class__.__name__
+        finally:
+            self.finished_at = time.monotonic()
+            self.done.set()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def wait(self, timeout):
+        return self.done.wait(timeout)
+
+    def join(self, timeout=None):
+        self._thread.join(timeout)
+
+    @property
+    def age(self):
+        if self.finished_at is None:
+            return 0.0
+        return time.monotonic() - self.finished_at
+
+    def take(self):
+        if not self.done.is_set():
+            return None
+        if self.error or self.result is None or not self.scraper_name:
+            return None
+        return self.result, self.scraper_name
+
+
+def _consume_prefetch(prefetch, ep_name):
+    """Wait briefly for a prefetched resolve, falling back when it is unusable."""
+    if not prefetch.done.is_set():
+        with console.status(f"Waiting for [bold]{ep_name}[/bold] to resolve...", spinner="dots"):
+            prefetch.wait(PREFETCH_WAIT)
+
+    resolved = prefetch.take()
+    if resolved is None:
+        prefetch.cancel()
+        if prefetch.done.is_set():
+            _print_info("Parallel resolve failed.", f"Resolving {ep_name} sequentially.")
+        else:
+            _print_info("Parallel resolve timed out.", f"Resolving {ep_name} sequentially.")
+        return None
+
+    if prefetch.age > PREFETCH_TTL:
+        _print_info("Prefetched stream expired.", f"Resolving {ep_name} sequentially.")
+        return None
+    return resolved
 
 
 def _resolve_and_play(
@@ -358,95 +713,55 @@ def _resolve_and_play(
     translation=None,
     range_track_id=None,
     skip_scrapers=None,
+    resolved=None,
+    on_resolved=None,
 ):
     """Resolve and play one episode/movie, then return (proc, result, scraper_name).
 
     `skip_scrapers` (list of names already tried this session) is removed from
     the fallback chain so a "Skip scraper" menu choice really continues with
-    the remaining sources."""
+    the remaining sources. `resolved` supplies a result from the range-download
+    prefetch; `on_resolved` runs once a usable result is available, before the
+    download starts, so the caller can begin resolving the next episode."""
     show_name = show.get("name", "?")
     show_id = show["id"]
 
     config = load_config()
-    scraper_name = _effective_scraper_name(scraper)
-    if not scraper_name:
-        available = [s["name"] for s in list_scrapers()]
-        _print_error(
-            f"Unknown scraper: [bold]{scraper}[/bold]",
-            f"Available: {', '.join(available)}",
+
+    if resolved is not None:
+        result, scraper_name = resolved
+    else:
+        result, scraper_name, last_error, error_detail = _resolve_episode(
+            show,
+            season_num,
+            ep_num,
+            ep_name,
+            scraper,
+            quality,
+            download,
+            translation=translation,
+            skip_scrapers=skip_scrapers,
         )
+        if not result:
+            if last_error:
+                _print_error(last_error, error_detail)
+            else:
+                _print_error(f"No streaming source found for {show_name} {ep_name}.")
+            return (None, None, None)
+
+    if not result or not scraper_name:
+        _print_error(f"No streaming source found for {show_name} {ep_name}.")
         return (None, None, None)
 
-    # Fallback chain: try the chosen scraper, then every other scraper.
-    # Only auto-fallback when no scraper was explicitly requested. The anime
-    # pair (anidb <-> anikoto) always falls back to each other: anidb is
-    # rate-limited and anikoto's CDN hosts rotate, so a show the episode list
-    # came from may still need the other source at resolve time.
-    excluded = set(skip_scrapers or ())
-    all_names = [s["name"] for s in list_scrapers() if s["name"] not in excluded]
-    if scraper:
-        fallback_names = [n for n in all_names if n == scraper_name]
-        if scraper_name in ("anime", "anikoto"):
-            pair = "anikoto" if scraper_name == "anime" else "anime"
-            if pair in all_names:
-                fallback_names.append(pair)
-    else:
-        fallback_names = ([scraper_name] if scraper_name in all_names else []) + [
-            n for n in all_names if n != scraper_name
-        ]
-
-    console.print()
-
-    last_error = None
-    for attempt_name in fallback_names:
-        attempt = get_scraper(attempt_name)
-        if not attempt:
-            continue
-        try:
-            with console.status(f"Resolving via [bold]{attempt_name}[/bold]...", spinner="dots"):
-                info = {"show": show_name, "tv_id": show_id}
-                if season_num is not None:
-                    info["season"] = season_num
-                if ep_num is not None:
-                    info["episode"] = ep_num
-                else:
-                    info["media_type"] = "movie"
-                if quality:
-                    info["quality"] = quality
-                if translation:
-                    info["translation"] = translation
-                if download:
-                    info["download"] = True
-                if show.get("anidb_id"):
-                    info["anidb_id"] = show["anidb_id"]
-                if show.get("anikoto_id"):
-                    info["anikoto_id"] = show["anikoto_id"]
-                result = _resolve_with_timeout(attempt, info)
-            if result:
-                scraper_name = attempt_name
-                break
-            last_error = f"Scraper [bold]{attempt_name}[/bold] returned nothing."
-        except concurrent.futures.TimeoutError:
-            last_error = f"Scraper [bold]{attempt_name}[/bold] timed out after {RESOLVE_TIMEOUT}s."
-        except ScraperError as e:
-            last_error = str(e)
-            continue
-    else:
-        if last_error:
-            _print_error(last_error)
-        else:
-            _print_error(f"No streaming source found for {show_name} {ep_name}.")
-        return (None, None, None)
-
-    if not result:
-        _print_error(f"Scraper [bold]{scraper_name}[/bold] returned nothing.")
-        return (None, None, None)
+    if on_resolved is not None:
+        on_resolved(result, scraper_name)
 
     theme = get_theme()
     console.clear()
+    ready_label = "Download ready!" if download else "Stream ready!"
     console.print(
         Panel(
-            f"[{theme['success']}]Stream ready![/{theme['success']}]  [bold]{result.title}[/bold]",
+            f"[{theme['success']}]{ready_label}[/{theme['success']}]  [bold]{result.title}[/bold]",
             border_style=theme["success"],
         )
     )
@@ -479,6 +794,8 @@ def _resolve_and_play(
                     "quality": quality,
                     "referer": result.referer,
                     "user_agent": result.user_agent,
+                    "scraper": scraper_name,
+                    "translation": translation,
                 }
             )
         try:
@@ -490,12 +807,12 @@ def _resolve_and_play(
                 user_agent=result.user_agent,
             )
         except PlayerNotFoundError:
-            _print_error(f"yt-dlp not found. Install it with: {ytdlp_install_hint()}")
+            _print_error("yt-dlp not found.", f"Install it with: {ytdlp_install_hint()}")
             from .downloads import remove as _track_remove
 
             _track_remove(track_id)
         except PlayerLaunchError as e:
-            _print_error(str(e))
+            _print_error("Download failed.", str(e))
             from .downloads import update as _track_update
 
             _track_update(track_id, status="error")
@@ -714,22 +1031,6 @@ def _interactive_episode_picker(
             _play_with_menu(show, season_num, ep_start, ep_end, ep_name, scraper, player, quality, info_only, download)
             return None
 
-        # Instant episode search/filter
-        def _filter_episodes(eps, search_term):
-            """Filter episodes by episode number or title."""
-            if not search_term:
-                return eps
-            search_term = search_term.lower().strip()
-            filtered = []
-            for ep in eps:
-                ep_num = ep.get("episode_number")
-                ep_title = (ep.get("name") or "").lower()
-                if isinstance(ep_num, int) and search_term in str(ep_num):
-                    filtered.append(ep)
-                elif search_term in ep_title:
-                    filtered.append(ep)
-            return filtered
-
         try:
             ep_choices = []
             for ep in episodes:
@@ -738,39 +1039,16 @@ def _interactive_episode_picker(
                 label = f"E{ep_num:02d}  {ep_title}" if isinstance(ep_num, int) else f"{ep_num}  {ep_title}"
                 ep_choices.append(questionary.Choice(title=label, value=ep))
 
-            # Add a search/filter option at the top
-            search_choice = questionary.Choice(title="[Search episodes by number/title...]", value="__search__")
-            ep_choices.insert(0, search_choice)
-
-            while True:
-                ep_chosen = _select(
-                    f"Season {season_num} - Select an episode:",
-                    choices=ep_choices,
-                    instruction="(Use arrow keys, Esc: back)",
-                )
-                if ep_chosen == _BACK:
-                    break
-                if not ep_chosen:
-                    return None
-
-                if ep_chosen == "__search__":
-                    search_term = _prompt("Filter episodes (number or title)")
-                    if search_term:
-                        filtered = _filter_episodes(episodes, search_term)
-                        if not filtered:
-                            console.print(f'  [dim]No episodes match "{search_term}"[/dim]')
-                            continue
-                        # Rebuild choices with filtered episodes
-                        ep_choices = []
-                        for ep in filtered:
-                            ep_num = ep.get("episode_number", "?")
-                            ep_title = ep.get("name", f"Episode {ep_num}")
-                            label = f"E{ep_num:02d}  {ep_title}" if isinstance(ep_num, int) else f"{ep_num}  {ep_title}"
-                            ep_choices.append(questionary.Choice(title=label, value=ep))
-                        ep_choices.insert(0, search_choice)
-                        continue
-                    continue
+            ep_chosen = _select(
+                f"Season {season_num} - Select an episode:",
+                choices=ep_choices,
+                instruction="(Type episode number/title to filter, arrows to move, Esc: back)",
+                use_search_filter=True,
+            )
+            if ep_chosen == _BACK:
                 break
+            if not ep_chosen:
+                return None
         except Exception:
             ep_chosen = _pick_numbered(episodes, "name", "air_date", "Select an episode")
             if not ep_chosen:
@@ -827,13 +1105,13 @@ def _run_anime_flow(
     info_only=False,
     download=False,
     translation=None,
-    anidb_id=None,
     anilist_id=None,
+    hianime_id=None,
     anikoto_id=None,
 ):
     """Drive the episode picker from the anime source's *available* episodes
     (not TMDB's full list), so we never offer an episode the source doesn't
-    have. anidb is the primary source; anikoto (anikoto_id) is the fallback.
+    have. HiAnime is the primary source; anikoto is the fallback.
 
     ESC steps back: episode -> translation -> season -> _BACK (to the caller,
     which re-shows the show picker)."""
@@ -934,7 +1212,7 @@ def _run_anime_flow(
             available = set(episodes)
             max_ep = max(episodes)
 
-            # Future / recently-aired episodes AniList knows about but anidb
+            # Future / recently-aired episodes AniList knows about but HiAnime
             # doesn't have yet. Cap at 10 total to avoid clutter.
             airing_map = {}  # episode -> (airingAt, timeUntilAiring)
             now = time.time()
@@ -1000,7 +1278,8 @@ def _run_anime_flow(
                     ep_chosen = _select(
                         "Select an episode:",
                         choices=ep_choices,
-                        instruction="(Use arrow keys, Esc: back)",
+                        instruction="(Type episode number to filter, arrows to move, Esc: back)",
+                        use_search_filter=True,
                     )
                     if ep_chosen == _BACK:
                         revisiting = True
@@ -1008,6 +1287,11 @@ def _run_anime_flow(
                     if ep_chosen is None:
                         return None
                     ep_start = int(ep_chosen)
+                    if ep_start not in available:
+                        # Type-to-filter can land on a disabled (future) row;
+                        # arrows can't, so validate the filtered selection too.
+                        _print_info(f"Episode {ep_start} isn't available yet.")
+                        continue
                 except Exception:
                     ep_start = Prompt.ask("Episode", default="1")
                     try:
@@ -1016,11 +1300,11 @@ def _run_anime_flow(
                         _print_error("Invalid episode number.")
                         return None
 
-            scraper = "anime" if anidb_id else "anikoto"
+            scraper = "hianime" if hianime_id else "anikoto"
 
             show_dict = {"name": show_name, "id": 0}
-            if anidb_id:
-                show_dict["anidb_id"] = anidb_id
+            if hianime_id:
+                show_dict["hianime_id"] = hianime_id
             if anikoto_id:
                 show_dict["anikoto_id"] = anikoto_id
             ep_name = f"S{season:02d}E{ep_start:02d}"

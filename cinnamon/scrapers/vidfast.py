@@ -30,8 +30,7 @@ ORACLE = "https://enc-dec.app/api"
 _MIRRORS_TO_TRY = 3
 _EN_RE = re.compile(r'\\"(?:en|token)\\":\\"(.*?)\\"')
 PAGE_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"
 )
 
 

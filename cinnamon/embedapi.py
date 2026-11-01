@@ -118,17 +118,21 @@ def _normalize_search_result(item, media_type="tv"):
 
 
 class EmbedClient:
+    # Subclasses can lower these to fail over to another metadata source quickly.
+    max_retries = MAX_RETRIES
+    timeout = 15
+
     def _request(self, path, params=None):
         params = params or {}
         url = f"{BASE_URL}{path}"
 
-        for attempt in range(MAX_RETRIES):
+        for attempt in range(self.max_retries):
             try:
-                resp = requests.get(url, params=params, timeout=15)
+                resp = requests.get(url, params=params, timeout=self.timeout)
 
                 if resp.status_code == 429:
                     retry_after = int(resp.headers.get("Retry-After", RETRY_DELAY))
-                    if attempt < MAX_RETRIES - 1:
+                    if attempt < self.max_retries - 1:
                         time.sleep(retry_after)
                         continue
                     raise TMDBError(f"2embed rate limit hit. Retry in {retry_after}s.", status_code=429)
@@ -142,16 +146,19 @@ class EmbedClient:
                     raise TMDBNotFoundError(f"2embed: {body}")
 
                 resp.raise_for_status()
-                return resp.json()
+                try:
+                    return resp.json()
+                except ValueError as e:
+                    raise TMDBAPIError(resp.status_code, f"2embed returned invalid JSON: {e}")
 
             except (TMDBError, TMDBNotFoundError):
                 raise
             except requests.ConnectionError as e:
-                if attempt == MAX_RETRIES - 1:
+                if attempt == self.max_retries - 1:
                     raise TMDBConnectionError(str(e))
                 time.sleep(RETRY_DELAY)
             except requests.Timeout as e:
-                if attempt == MAX_RETRIES - 1:
+                if attempt == self.max_retries - 1:
                     raise TMDBConnectionError(f"Request timed out: {e}")
                 time.sleep(RETRY_DELAY)
             except requests.HTTPError as e:

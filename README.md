@@ -18,7 +18,7 @@ pip install cinnamon-cli
 cinnamon setup
 ```
 
-> The setup wizard asks for a TMDB API key ([Create a free account here](https://www.themoviedb.org/signup)), the api key is used for show and movie information. If you skip it, it will use an **experimental** 2embed search (no key needed), it works but is less reliable.
+> The setup wizard asks for a TMDB API key ([Create a free account here](https://www.themoviedb.org/signup)), the api key is used for show and movie information. If you skip it, Cinnamon uses an **experimental** 2embed search (no key needed) and falls back to Cinemeta if 2embed is down. It works, but is less reliable.
 
 
 
@@ -69,7 +69,25 @@ cin anime Chainsaw man
 
 ```
 
+### Check season and episode counts
+
+Use `--count` to print a show's season and episode totals without resolving a
+stream. Combine it with `-s` for a single season:
+
+```bash
+cinnamon watch --id 1396 -t tv --count
+cinnamon watch --id 1396 -t tv --count -s 2
+cinnamon anime "Frieren" --count
+```
+
+For anime, counts reflect the episodes available from the anime source. Movies
+print a short message instead of season data.
+
 ### Download episodes
+
+Range downloads resolve the next episode in the background while the current
+episode downloads. If that lookup fails, is too slow, or produces a stream URL
+that has expired, Cinnamon falls back to normal sequential resolution.
 
 Downloading needs [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 
@@ -120,6 +138,7 @@ cinnamon search "Breaking Bad" -d -e 1-5
 | `--sub` | Prefer subtitled audio (skips the translation prompt) |
 | `--dub` | Prefer dubbed audio (skips the translation prompt) |
 | `--info-only` | Just print the stream URL |
+| `--count` | Print season and episode counts, then exit |
 
 ---
 
@@ -130,16 +149,11 @@ cinnamon search "Breaking Bad" -d -e 1-5
 | Name | For |
 |---|---|
 | `nova` | TV shows & movies from novahd.cc (direct CDN HLS + subtitles) |
-| `dulo` | TV shows & movies from dulo.cx (own Cloudflare worker CDN, HLS) |
-| `cornclick` | TV shows & movies from cornclick.com (direct HLS via CDN proxy) |
 | `vidfast` | TV shows & movies from vidfast.vc (TMDB ids, unencrypted fMP4 HLS, large library) |
 | `pressplayz` | TV shows & movies from vidspark.to (pressplayz's main server; limited catalog) |
 | `rive` | TV shows & movies from RiveStream (aggregated providers, HLS) |
-| `vidnest` | TV shows & movies from VidNest (TMDB ids, English-first HLS) |
-| `anime` | Anime from anidb.app (HLS, sub & dub) |
-| `anikoto` | Anime from anikototv.to (HLS, sub & dub, auto-fallback for anime) |
-| `allanime` | Anime from AllAnime (large library, sub & dub, auto-fallback) |
-| `miruro` | Anime from Miruro (large library, sub & dub, auto-fallback) |
+| `hianime` | Anime from hianime.at (primary anime source, sub & dub) |
+| `anikoto` | Anime from anikototv.to (sub & dub, auto-fallback for anime) |
 
 ---
 

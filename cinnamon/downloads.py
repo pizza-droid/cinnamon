@@ -50,6 +50,8 @@ def create(info):
         "quality": info.get("quality"),
         "referer": info.get("referer"),
         "user_agent": info.get("user_agent"),
+        "scraper": info.get("scraper"),
+        "translation": info.get("translation"),
         "timestamp": time.time(),
         "status": "queued",
     }

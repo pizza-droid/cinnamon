@@ -30,6 +30,10 @@ import cinnamon.setup_wizard as sw
 import cinnamon.ui as ui
 import cinnamon.updates as up
 
+# _install_fakes() overwrites cs._get_tmdb in later tests; keep the real
+# function for the one test that exercises keyless client selection.
+_REAL_GET_TMDB = cs._get_tmdb
+
 # --------------------------------------------------------------------------
 # fakes
 # --------------------------------------------------------------------------
@@ -183,7 +187,7 @@ def test_watch_movie_fallback_chain():
             raise ScraperNoStreamError("nova", "No HTTP stream found for X")
 
     class _Good:
-        name = "dulo"
+        name = "vidfast"
         description = "fake good"
 
         def search(self, q):
@@ -195,7 +199,7 @@ def test_watch_movie_fallback_chain():
     def gs(name):
         if name == "nova":
             return _Fail()
-        if name == "dulo":
+        if name == "vidfast":
             return _Good()
         return None
 
@@ -205,12 +209,12 @@ def test_watch_movie_fallback_chain():
         c.get_scraper = pb.get_scraper = gs
         c.list_scrapers = pb.list_scrapers = lambda: [
             {"name": "nova", "description": "f", "builtin": True},
-            {"name": "dulo", "description": "g", "builtin": True},
+            {"name": "vidfast", "description": "g", "builtin": True},
         ]
         r = CliRunner().invoke(c.cli, ["watch", "--id", "10", "-t", "movie", "--info-only"], input="")
         assert r.exit_code == 0, r.output
         assert "Stream ready" in r.output, r.output
-        print("[ ok ] movie fallback chain (default nova fails -> dulo)")
+        print("[ ok ] movie fallback chain (default nova fails -> vidfast)")
     finally:
         (c._get_tmdb, c.get_scraper, c.list_scrapers, pb.get_scraper, pb.list_scrapers) = old
 
@@ -224,26 +228,113 @@ def test_watch_combined_query_tv():
     _run("watch combined -> tv", ["watch", "--query", "BB"], "1\n1\n")
 
 
-def test_anime_flow():
-    # monkeypatch anidb helpers used by the anime command (imported from
-    # cinnamon.scrapers.anime, so patch there — keeps this test offline)
-    import cinnamon.scrapers.anime as sa
+def test_watch_count_tv():
+    _install_fakes()
+    up._UPDATE_CHECKED = True
+    r = CliRunner().invoke(c.cli, ["watch", "--id", "1", "-t", "tv", "--count"], input="")
+    assert r.exit_code == 0, r.output
+    assert "Seasons: 2" in r.output, r.output
+    assert "Episodes: 6" in r.output, r.output
+    assert "Season 1" in r.output, r.output
+    assert "Season 2" in r.output, r.output
+    print("[ ok ] watch --count prints season and episode totals")
 
-    sa._find_show = lambda s, n: "anidb123"
-    sa._anidb_episodes = lambda s, aid: {"1|sub": ["1", "2", "3"]}
-    _run("anime flow", ["anime", "Frieren", "-e", "1"], "1\n")
+
+def test_watch_count_movie():
+    _install_fakes()
+    up._UPDATE_CHECKED = True
+    r = CliRunner().invoke(c.cli, ["watch", "--id", "10", "-t", "movie", "--count"], input="")
+    assert r.exit_code == 0, r.output
+    assert "Movies have no seasons or episodes." in r.output, r.output
+    print("[ ok ] watch --count handles movies")
+
+
+def test_search_count_tv():
+    _install_fakes()
+    up._UPDATE_CHECKED = True
+    old_search = c._run_unified_search
+    try:
+        c._run_unified_search = lambda query, tmdb_only=False: {
+            "id": 1,
+            "name": "Breaking Bad",
+            "_media_type": "tv",
+        }
+        r = CliRunner().invoke(c.cli, ["search", "BB", "-t", "tv", "--count"], input="")
+    finally:
+        c._run_unified_search = old_search
+    assert r.exit_code == 0, r.output
+    assert "Seasons: 2" in r.output, r.output
+    assert "Episodes: 6" in r.output, r.output
+    assert "Stream ready!" not in r.output, r.output
+    print("[ ok ] search --count prints counts without resolving a stream")
+
+
+def test_anime_count():
+    import cinnamon.anilist as al
+    import cinnamon.scrapers.hianime as sh
+
+    old = (
+        al.search_anime,
+        sh._find_show_hianime,
+        sh._find_show_hianime_multi,
+        sh._hianime_episodes,
+        c._pick_with_arrows,
+    )
+    try:
+        al.search_anime = lambda q: [
+            {
+                "id": 999,
+                "format": "TV",
+                "title": {"english": "Frieren", "romaji": "Frieren"},
+                "startDate": {"year": 2023},
+            }
+        ]
+        sh._find_show_hianime = lambda s, n: 481
+        sh._find_show_hianime_multi = lambda s, d: 481
+        sh._hianime_episodes = lambda s, aid: {"1|sub": [1.0, 2.0, 3.0], "2|sub": [1.0, 2.0]}
+        c._pick_with_arrows = lambda items, *a, **k: items[0]
+        _install_fakes()
+        up._UPDATE_CHECKED = True
+        r = CliRunner().invoke(c.cli, ["anime", "Frieren", "--count"], input="")
+    finally:
+        al.search_anime, sh._find_show_hianime, sh._find_show_hianime_multi = old[:3]
+        sh._hianime_episodes, c._pick_with_arrows = old[3:]
+    assert r.exit_code == 0, r.output
+    assert "Seasons: 2" in r.output, r.output
+    assert "Episodes: 5" in r.output, r.output
+    print("[ ok ] anime --count prints available source counts")
+
+
+def test_anime_flow():
+    # monkeypatch HiAnime helpers used by the anime command; keeps this test
+    # offline while exercising the real source-selection path.
+    import cinnamon.scrapers.hianime as sh
+
+    old = (sh._find_show_hianime, sh._find_show_hianime_multi, sh._hianime_episodes)
+    try:
+        sh._find_show_hianime = lambda s, n: 481
+        sh._find_show_hianime_multi = lambda s, d: 481
+        sh._hianime_episodes = lambda s, aid: {"1|sub": ["1", "2", "3"]}
+        _run("anime flow", ["anime", "Frieren", "-e", "1"], "1\n")
+    finally:
+        (sh._find_show_hianime, sh._find_show_hianime_multi, sh._hianime_episodes) = old
 
 
 def test_anime_flow_multi_season():
-    import cinnamon.scrapers.anime as sa
+    import cinnamon.scrapers.hianime as sh
 
-    sa._find_show = lambda s, n: "anidb123"
-    sa._anidb_episodes = lambda s, aid: {"1|sub": ["1", "2"], "2|dub": ["1", "2"]}
-    _run("anime multi-season", ["anime", "Frieren"], "1\n1\n")
+    old = (sh._find_show_hianime, sh._find_show_hianime_multi, sh._hianime_episodes)
+    try:
+        sh._find_show_hianime = lambda s, n: 481
+        sh._find_show_hianime_multi = lambda s, d: 481
+        sh._hianime_episodes = lambda s, aid: {"1|sub": ["1", "2"], "2|dub": ["1", "2"]}
+        _run("anime multi-season", ["anime", "Frieren"], "1\n1\n")
+    finally:
+        (sh._find_show_hianime, sh._find_show_hianime_multi, sh._hianime_episodes) = old
 
 
 def test_anime_flow_ep_flag_runs_once():
-    """Regression: with -e <ep> the anidb lookup + anime flow must still run.
+    """Regression: with -e <ep> the anime lookup + flow must still run.
 
     A mis-indentation once nested that whole block under 'if not ep_str', so
     any explicit -e silently skipped it and looped back to the title picker
@@ -268,17 +359,25 @@ def test_anime_flow_ep_flag_runs_once():
             raise _PickerLoop("title picker re-shown - anime flow did not run")
         return fake_show
 
-    import cinnamon.scrapers.anime as sa
+    import cinnamon.scrapers.hianime as sh
 
-    old = (sa._find_show, sa._anidb_episodes, c._pick_with_arrows, pb._pick_with_arrows)
+    old = (
+        sh._find_show_hianime,
+        sh._find_show_hianime_multi,
+        sh._hianime_episodes,
+        c._pick_with_arrows,
+        pb._pick_with_arrows,
+    )
     try:
-        sa._find_show = lambda s, n: "anidb123"
-        sa._anidb_episodes = lambda s, aid: {"1|sub": ["1", "2", "12"]}
+        sh._find_show_hianime = lambda s, n: 481
+        sh._find_show_hianime_multi = lambda s, d: 481
+        sh._hianime_episodes = lambda s, aid: {"1|sub": ["1", "2", "12"]}
         c._pick_with_arrows = pb._pick_with_arrows = fake_pick
         _install_fakes()
         pb.list_scrapers = lambda: [
             {"name": "nova", "description": "f", "builtin": True},
-            {"name": "anime", "description": "a", "builtin": True},
+            {"name": "hianime", "description": "a", "builtin": True},
+            {"name": "anikoto", "description": "b", "builtin": True},
         ]
         up._UPDATE_CHECKED = True
         r = CliRunner().invoke(c.cli, ["anime", "Frieren", "-e", "12", "--info-only"], input="")
@@ -287,30 +386,53 @@ def test_anime_flow_ep_flag_runs_once():
         assert picks["n"] == 1, picks
         print("[ ok ] anime -e flag: flow runs once, no picker loop")
     finally:
-        (sa._find_show, sa._anidb_episodes, c._pick_with_arrows, pb._pick_with_arrows) = old
+        (
+            sh._find_show_hianime,
+            sh._find_show_hianime_multi,
+            sh._hianime_episodes,
+            c._pick_with_arrows,
+            pb._pick_with_arrows,
+        ) = old
 
 
 def test_anime_flow_anikoto_fallback():
-    # anidb has no match -> the anime command falls back to anikoto
+    # HiAnime has no match -> the anime command falls back to Anikoto
     import cinnamon.anilist as al
     import cinnamon.scrapers.anikoto as sak
-    import cinnamon.scrapers.anime as sa
+    import cinnamon.scrapers.hianime as sh
 
-    sa._find_show = lambda s, n: None
-    sa._anidb_episodes = lambda s, aid: {}
-    c._find_show_anidb = cs._find_show_anidb = lambda s, d: None
-    sak._find_show_anikoto_multi = lambda s, d: 12345
-    sak._find_show_anikoto = lambda s, n: 12345
-    sak._anikoto_episodes = lambda s, aid: {"1|sub": ["1", "2", "3"], "1|dub": ["1", "2"]}
-    al.search_anime = lambda q: [
-        {
-            "id": 999,
-            "format": "TV",
-            "title": {"english": "Frieren", "romaji": "Frieren"},
-            "startDate": {"year": 2023},
-        }
-    ]
-    _run("anime flow anikoto fallback", ["anime", "Frieren", "-e", "1"], "1\n")
+    old = (
+        sh._find_show_hianime,
+        sh._find_show_hianime_multi,
+        sak._find_show_anikoto_multi,
+        sak._find_show_anikoto,
+        sak._anikoto_episodes,
+        al.search_anime,
+    )
+    try:
+        sh._find_show_hianime = lambda s, n: None
+        sh._find_show_hianime_multi = lambda s, d: None
+        sak._find_show_anikoto_multi = lambda s, d: 12345
+        sak._find_show_anikoto = lambda s, n: 12345
+        sak._anikoto_episodes = lambda s, aid: {"1|sub": ["1", "2", "3"], "1|dub": ["1", "2"]}
+        al.search_anime = lambda q: [
+            {
+                "id": 999,
+                "format": "TV",
+                "title": {"english": "Frieren", "romaji": "Frieren"},
+                "startDate": {"year": 2023},
+            }
+        ]
+        _run("anime flow anikoto fallback", ["anime", "Frieren", "-e", "1"], "1\n")
+    finally:
+        (
+            sh._find_show_hianime,
+            sh._find_show_hianime_multi,
+            sak._find_show_anikoto_multi,
+            sak._find_show_anikoto,
+            sak._anikoto_episodes,
+            al.search_anime,
+        ) = old
 
 
 def test_anikoto_resolve_chain():
@@ -371,7 +493,7 @@ def test_anikoto_resolve_all_servers_dead():
 
 
 # --------------------------------------------------------------------------
-# plain-HTTP scrapers (dulo / nova / pressplayz / cornclick) offline tests
+# plain-HTTP scrapers (nova / pressplayz) offline tests
 # --------------------------------------------------------------------------
 
 import json as _json  # noqa: E402
@@ -432,82 +554,337 @@ def _fake_requests(mod, routes=None):
     return fake
 
 
-def test_dulo_resolve_movie():
-    import cinnamon.scrapers.dulo as sd
+def test_hianime_parse_search():
+    import cinnamon.scrapers.hianime as sh
 
-    _fake_requests(sd)
-    res = sd.DuloScraper().resolve({"show": "Inception", "tv_id": 27205, "media_type": "movie"})
-    assert res.m3u8_url == "https://cdn.example/v/abc/index.m3u8", res.m3u8_url
-    assert "Inception" in res.title
+    page = """
+    <div class="flw-item">
+      <h3 class="film-name">
+        <a href="https://hianime.at/frieren-beyond-journeys-end-481"
+           title="Frieren: Beyond Journey&apos;s End">Frieren</a>
+      </h3>
+    </div>
+    """
+    results = sh._parse_search_html(page)
+    assert results == [{"id": 481, "slug": "frieren-beyond-journeys-end", "title": "Frieren: Beyond Journey's End"}], (
+        results
+    )
+    assert sh._rank_results(results, "Frieren")[0]["id"] == 481
+    print("[ ok ] hianime search parsing + ranking")
 
 
-def test_dulo_resolve_tv():
-    import cinnamon.scrapers.dulo as sd
+def test_hianime_episode_and_server_parsing():
+    import base64
 
-    _fake_requests(sd)
-    res = sd.DuloScraper().resolve({"show": "BB", "tv_id": 1396, "season": 1, "episode": 1})
-    assert res.m3u8_url == "https://cdn.example/v/abc/index.m3u8"
-    assert "S01E01" in res.title
+    import cinnamon.scrapers.hianime as sh
 
+    episode_html = """
+    <a class="ssl-item ep-item" data-number="2" data-id="222" href="...">
+    <a class="ssl-item ep-item" data-number="1" data-id="111" href="...">
+    """
+    server_embed = "https://zokoanime.video/stream/mal/1/1/sub"
+    server_html = f"""
+    <div class="item server-item" data-type="sub" data-server-name="ZokoAnime"
+         data-hash="{base64.urlsafe_b64encode(server_embed.encode()).decode()}"></div>
+    """
 
-def test_dulo_no_sources():
-    import cinnamon.scrapers.dulo as sd
-    from cinnamon.errors import ScraperNoStreamError
+    def fake_json(session, url, referer=None):
+        if "episode/list" in url:
+            return {"html": episode_html}
+        return {"html": server_html}
 
-    _fake_requests(sd)
-    fake = _FakeSession()
-    fake.routes = {
-        "https://dulo.cx/api/source": """event: accepted
-data: {"type":"accepted","requestId":"x"}
-""",
-    }
-    sd.requests.Session = lambda: fake
+    old = sh._json
     try:
-        sd.DuloScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
-        assert False, "expected ScraperNoStreamError"
-    except ScraperNoStreamError:
-        pass
+        sh._json = fake_json
+        assert sh._episode_list(None, 1) == [("111", 1.0), ("222", 2.0)]
+        assert sh._servers(None, "111") == [{"type": "sub", "name": "ZokoAnime", "embed_url": server_embed}]
+        assert sh._hianime_episodes(None, 1) == {"1|sub": [1.0, 2.0]}
+    finally:
+        sh._json = old
+    print("[ ok ] hianime episode/server parsing")
 
 
-def test_dulo_sse_error_event():
-    import cinnamon.scrapers.dulo as sd
-    from cinnamon.errors import ScraperNoStreamError
+def test_hianime_resolve_chain():
+    import cinnamon.scrapers.hianime as sh
 
-    fake = _FakeSession()
-    fake.routes = {
-        "https://dulo.cx/api/source": (
-            'event: error\ndata: {"code":"forbidden_origin","error":"Origin not allowed"}\n\n'
+    calls = []
+
+    def fake_embed(session, url):
+        calls.append(url)
+        if "dead" in url:
+            return None, None, "https://zokoanime.video/"
+        return "https://cdn.example/master.m3u8", "https://cdn.example/en.vtt", "https://zokoanime.video/"
+
+    old = (sh._episode_list, sh._servers, sh.resolve_embed, sh._m3u8_ok)
+    try:
+        sh._episode_list = lambda s, aid: [("111", 1.0), ("222", 2.0)]
+        sh._servers = lambda s, eid: [
+            {"type": "dub", "name": "Dub", "embed_url": "https://zokoanime.video/stream/dub"},
+            {"type": "sub", "name": "Dead", "embed_url": "https://zokoanime.video/stream/dead"},
+            {"type": "sub", "name": "Zoko", "embed_url": "https://zokoanime.video/stream/sub"},
+        ]
+        sh.resolve_embed = fake_embed
+        sh._m3u8_ok = lambda s, u, r: True
+        res = sh.HiAnimeScraper().resolve({"show": "Frieren", "episode": 1, "translation": "sub", "hianime_id": 481})
+        assert res.m3u8_url == "https://cdn.example/master.m3u8"
+        assert res.subtitle_url == "https://cdn.example/en.vtt"
+        assert res.title.endswith("(Sub)")
+        # sub servers are tried before dub, and the dead mirror falls through
+        assert calls == [
+            "https://zokoanime.video/stream/dead",
+            "https://zokoanime.video/stream/sub",
+        ], calls
+    finally:
+        (sh._episode_list, sh._servers, sh.resolve_embed, sh._m3u8_ok) = old
+    print("[ ok ] hianime resolve prefers sub, falls through dead mirrors")
+
+
+def test_embed_payload_decoders():
+    import base64
+    import json
+    from urllib.parse import urlencode
+
+    from Crypto.Cipher import AES
+
+    from cinnamon.scrapers import _embed
+
+    class _Session:
+        def __init__(self, pages):
+            self.pages = pages
+
+        def get(self, url, headers=None, params=None, timeout=None):
+            if params:
+                url += "?" + urlencode(params)
+            return _Resp(self.pages.get(url, ""))
+
+    zoko_payload = json.dumps(
+        {
+            "src": "https://zoko.example/master.m3u8",
+            "subtitles": [{"lang": "en", "label": "English", "src": "https://zoko.example/en.vtt"}],
+        }
+    ).encode()
+    key = b"otaku-embed-v1"
+    zoko_enc = (
+        base64.urlsafe_b64encode(bytes(ch ^ key[i % len(key)] for i, ch in enumerate(zoko_payload)))
+        .decode()
+        .rstrip("=")
+    )
+    zoko_url = "https://zokoanime.video/stream/mal/1/1/sub"
+    zoko_session = _Session({zoko_url: f'<script>window.__P="{zoko_enc}"</script>'})
+    assert _embed.resolve_embed(zoko_session, zoko_url) == (
+        "https://zoko.example/master.m3u8",
+        "https://zoko.example/en.vtt",
+        "https://zokoanime.video/",
+    )
+
+    plain = json.dumps({"file": "https://mega.example/master.m3u8"}).encode()
+    pad = 16 - len(plain) % 16
+    cipher = AES.new(_embed._MEGAPLAY_KEY, AES.MODE_CBC, _embed._MEGAPLAY_IV)
+    enc = base64.urlsafe_b64encode(cipher.encrypt(plain + bytes([pad]) * pad)).decode().rstrip("=")
+    mega_url = "https://megaplay.buzz/stream/s-2/99/sub?s=tcdn"
+    api_url = "https://megaplay.buzz/stream/getSources?id=99&s=tcdn"
+    mega_page = '<div id="megaplay-player" data-id="99"></div>'
+    mega_json = json.dumps(
+        {
+            "enc": enc,
+            "tracks": [{"file": "https://mega.example/en.vtt", "label": "English", "kind": "captions"}],
+        }
+    )
+    mega_session = _Session({mega_url: mega_page, api_url: mega_json})
+    assert _embed.resolve_embed(mega_session, mega_url) == (
+        "https://mega.example/master.m3u8",
+        "https://mega.example/en.vtt",
+        "https://megaplay.buzz/",
+    )
+    print("[ ok ] zoko XOR + megaplay AES embed payloads decode")
+
+
+def test_keyless_cinemeta_fallback():
+    """Cinemeta supplies TMDB-shaped metadata when 2embed is down: search
+    results are enriched with moviedb_id, origin country drives anime
+    detection, and season/episode lists come from the same payload."""
+    import cinnamon.keyless as kl
+
+    base = kl.CINEMETA_BASE
+    movie_meta = {
+        "id": "tt1375666",
+        "imdb_id": "tt1375666",
+        "name": "Inception",
+        "moviedb_id": 27205,
+        "released": "2010-07-16T00:00:00.000Z",
+        "country": "United States",
+        "genre": ["Action", "Sci-Fi"],
+        "popularity": 2.0,
+    }
+    frieren_meta = {
+        "id": "tt22248376",
+        "imdb_id": "tt22248376",
+        "name": "Frieren: Beyond Journey's End",
+        "moviedb_id": 209867,
+        "released": "2023-09-29T00:00:00.000Z",
+        "country": "Japan",
+        "genre": ["Animation", "Adventure"],
+        "popularity": 1.0,
+        "videos": [
+            {"season": 1, "number": 1, "name": "The Journey's End", "firstAired": "2023-09-29T00:00:00.000Z"},
+            {"season": 1, "number": 2, "name": "It Didn't Have to Be Magic", "firstAired": "2023-09-29T00:00:00.000Z"},
+        ],
+    }
+    breaking_bad_meta = {
+        "id": "tt0903747",
+        "imdb_id": "tt0903747",
+        "name": "Breaking Bad",
+        "moviedb_id": 1396,
+        "released": "2008-01-20T00:00:00.000Z",
+        "country": "United States",
+        "genre": ["Crime", "Drama"],
+        "videos": [
+            {"season": 1, "number": 1, "name": "Pilot", "firstAired": "2008-01-20T00:00:00.000Z"},
+            {"season": 5, "number": 1, "name": "Live Free or Die", "firstAired": "2012-07-15T00:00:00.000Z"},
+        ],
+    }
+
+    pages = {
+        f"{base}/catalog/movie/top/search=Inception.json": _json.dumps(
+            {"metas": [{"id": "tt1375666", "type": "movie", "name": "Inception", "releaseInfo": "2010"}]}
         ),
+        f"{base}/meta/movie/tt1375666.json": _json.dumps({"meta": movie_meta}),
+        f"{base}/catalog/series/top/search=Frieren.json": _json.dumps(
+            {"metas": [{"id": "tt22248376", "type": "series", "name": "Frieren", "releaseInfo": "2023"}]}
+        ),
+        f"{base}/meta/series/tt22248376.json": _json.dumps({"meta": frieren_meta}),
+        f"{base}/meta/series/tt0903747.json": _json.dumps({"meta": breaking_bad_meta}),
     }
-    sd.requests.Session = lambda: fake
+
+    class _CineSession:
+        def __init__(self):
+            self.headers = {}
+
+        def get(self, url, params=None, headers=None, timeout=None):
+            if url == kl.WIKIDATA_SPARQL:
+                query = (params or {}).get("query", "")
+                if "P4983" in query:
+                    imdb = "tt0903747" if '"1396"' in query else "tt22248376"
+                else:
+                    imdb = "tt1375666"
+                return _Resp(_json.dumps({"results": {"bindings": [{"imdb": {"value": imdb}}]}}))
+            text = pages.get(url)
+            return _Resp(text, 200) if text is not None else _Resp("{}", 404)
+
+    client = kl.CinemetaClient(session=_CineSession())
+
+    movies = client.search_movie("Inception")["results"]
+    assert [(m["id"], m["title"], m["release_date"]) for m in movies] == [(27205, "Inception", "2010-07-16")], movies
+    assert client.get_movie_details(27205)["title"] == "Inception"
+
+    shows = client.search_tv("Frieren")["results"]
+    assert shows[0]["id"] == 209867, shows
+    assert shows[0]["origin_country"] == ["JP"], shows
+    assert cs._is_anime(shows[0]) is True, shows
+    frieren_details = client.get_tv_details(209867)
+    assert frieren_details["name"] == "Frieren: Beyond Journey's End"
+    assert frieren_details["number_of_episodes"] == 2
+    assert frieren_details["seasons"] == [{"season_number": 1, "episode_count": 2}]
+    assert [e["episode_number"] for e in client.get_season_details(209867, 1)["episodes"]] == [1, 2]
+
+    # Direct id lookup (no preceding search) uses the Wikidata reverse map.
+    direct = kl.CinemetaClient(session=_CineSession())
+    bb_details = direct.get_tv_details(1396)
+    assert bb_details["number_of_seasons"] == 5
+    assert bb_details["number_of_episodes"] == 2
+    assert {s["season_number"]: s["episode_count"] for s in bb_details["seasons"]} == {1: 1, 5: 1}
+    print("[ ok ] Cinemeta fallback normalizes search/details/episodes")
+
+
+def test_keyless_client_falls_back():
+    """KeylessClient switches to Cinemeta after a 2embed error, stays switched
+    for later calls, and treats an empty 2embed search as a reason to try the
+    fallback without permanently disabling 2embed."""
+    import cinnamon.keyless as kl
+    from cinnamon.errors import TMDBConnectionError
+
+    fallback_calls = []
+
+    class _Fallback:
+        def search_tv(self, query):
+            fallback_calls.append(("tv", query))
+            return {"results": [{"id": 1, "name": "fallback"}]}
+
+        def search_movie(self, query):
+            fallback_calls.append(("movie", query))
+            return {"results": []}
+
+        def get_tv_details(self, tv_id):
+            fallback_calls.append(("details", tv_id))
+            return {"id": tv_id, "number_of_seasons": 1}
+
+        def get_season_details(self, tv_id, season):
+            return {"episodes": []}
+
+        def get_movie_details(self, movie_id):
+            return {"id": movie_id, "title": "fallback"}
+
+    primary_calls = []
+
+    def boom(self, query):
+        primary_calls.append(query)
+        raise TMDBConnectionError("2embed is down")
+
+    original = kl.EmbedClient.search_tv
     try:
-        sd.DuloScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
-        assert False, "expected ScraperNoStreamError"
-    except ScraperNoStreamError as e:
-        assert "forbidden_origin" in str(e), str(e)
+        kl.EmbedClient.search_tv = boom
+        client = kl.KeylessClient(fallback=_Fallback())
+        assert client.search_tv("one")["results"][0]["name"] == "fallback"
+        assert client.search_movie("two") == {"results": []}
+        assert client.get_tv_details(3)["number_of_seasons"] == 1
+        assert primary_calls == ["one"], primary_calls
+        assert fallback_calls == [("tv", "one"), ("movie", "two"), ("details", 3)], fallback_calls
+
+        def empty(self, query):
+            primary_calls.append(query)
+            return {"results": []}
+
+        kl.EmbedClient.search_tv = empty
+        client = kl.KeylessClient(fallback=_Fallback())
+        assert client.search_tv("three")["results"][0]["name"] == "fallback"
+        assert client.search_tv("four")["results"][0]["name"] == "fallback"
+        assert primary_calls[-2:] == ["three", "four"], primary_calls
+    finally:
+        kl.EmbedClient.search_tv = original
+    print("[ ok ] keyless client fails over to Cinemeta and stays over")
 
 
-def test_dulo_session_403():
-    import cinnamon.scrapers.dulo as sd
-    from cinnamon.errors import ScraperNoStreamError
+def test_get_tmdb_uses_keyless_fallback():
+    """No key (or a revoked key) must select KeylessClient, which owns the
+    2embed -> Cinemeta failover instead of validating 2embed at import time."""
+    import cinnamon.keyless as kl
+    import cinnamon.search as cs
+    from cinnamon.errors import MissingAPIKey, TMDBAuthError
 
-    fake = _FakeSession()
-    fake.routes = {"https://dulo.cx/api/session": "{}"}
-    fake._403 = True
-    orig = fake.get
+    class _MissingKey:
+        def __init__(self):
+            raise MissingAPIKey()
 
-    def get(url, **kw):
-        if fake._403 and "session" in url:
-            return _Resp("forbidden", status=403)
-        return orig(url, **kw)
+    class _RevokedKey:
+        def __init__(self):
+            pass
 
-    fake.get = get
-    sd.requests.Session = lambda: fake
+        def search_tv(self, query):
+            raise TMDBAuthError()
+
+    old = (cs._tmdb_client_instance, cs.TMDBClient, cs._get_tmdb)
     try:
-        sd.DuloScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
-        assert False, "expected ScraperNoStreamError"
-    except ScraperNoStreamError:
-        pass
+        cs._get_tmdb = _REAL_GET_TMDB
+        cs.TMDBClient = _MissingKey
+        cs._tmdb_client_instance = None
+        assert isinstance(cs._get_tmdb(), kl.KeylessClient)
+
+        cs.TMDBClient = _RevokedKey
+        cs._tmdb_client_instance = None
+        assert isinstance(cs._get_tmdb(), kl.KeylessClient)
+    finally:
+        cs._tmdb_client_instance, cs.TMDBClient, cs._get_tmdb = old
+    print("[ ok ] _get_tmdb selects the keyless 2embed/Cinemeta client")
 
 
 def test_nova_resolve_tv_with_subtitle():
@@ -665,6 +1042,222 @@ def test_range_download_saves_history_with_played_scraper():
     print("[ ok ] range download records the played scraper in history")
 
 
+def test_range_download_prefetches_next_episode():
+    """The next episode resolves in the background while the current one downloads."""
+    import threading
+    import time
+
+    import cinnamon.downloads as dl
+    import cinnamon.history as hist
+    import cinnamon.playback as pb
+
+    class _Result:
+        subtitle_url = None
+        hide_subs = False
+        referer = None
+        user_agent = None
+
+        def __init__(self, ep):
+            self.title = f"X S01E{ep:02d}"
+            self.m3u8_url = f"https://cdn/e{ep}.m3u8"
+
+    resolve_calls = []
+    download_windows = []
+    download_started = threading.Event()
+    orig = (pb._resolve_episode, pb.download_video, hist.set_history, dl.create, dl.update)
+
+    def fake_resolve(show, season, ep, name, scraper, quality, download, **kw):
+        if ep == 2:
+            assert download_started.wait(2), "episode 1 download never started"
+            time.sleep(0.05)
+        resolve_calls.append((ep, bool(kw.get("quiet")), time.monotonic()))
+        return _Result(ep), "nova", None, None
+
+    def fake_download(url, title="", **kw):
+        started = time.monotonic()
+        if not download_windows:
+            download_started.set()
+            time.sleep(0.25)
+        download_windows.append((title, started, time.monotonic()))
+
+    pb._resolve_episode = fake_resolve
+    pb.download_video = fake_download
+    hist.set_history = lambda *a, **kw: None
+    dl.create = lambda data: 1
+    dl.update = lambda *a, **kw: None
+    try:
+        pb._play_with_menu({"name": "X", "id": 1}, 1, 1, 2, "S01E01", "", "auto", "best", False, download=True)
+    finally:
+        (pb._resolve_episode, pb.download_video, hist.set_history, dl.create, dl.update) = orig
+
+    assert [(ep, quiet) for ep, quiet, _ in resolve_calls] == [(1, False), (2, True)], resolve_calls
+    assert [title for title, _, _ in download_windows] == ["X S01E01", "X S01E02"], download_windows
+    assert download_windows[0][1] <= resolve_calls[1][2] < download_windows[0][2], (resolve_calls, download_windows)
+    print("[ ok ] range download resolves the next episode during the current download")
+
+
+def test_range_download_prefetch_failure_falls_back():
+    import cinnamon.downloads as dl
+    import cinnamon.history as hist
+    import cinnamon.playback as pb
+
+    class _Result:
+        subtitle_url = None
+        hide_subs = False
+        referer = None
+        user_agent = None
+
+        def __init__(self, ep):
+            self.title = f"X S01E{ep:02d}"
+            self.m3u8_url = f"https://cdn/e{ep}.m3u8"
+
+    resolve_calls = []
+    messages = []
+    orig = (pb._resolve_episode, pb.download_video, pb._print_info, hist.set_history, dl.create, dl.update)
+
+    def fake_resolve(show, season, ep, name, scraper, quality, download, **kw):
+        quiet = bool(kw.get("quiet"))
+        resolve_calls.append((ep, quiet))
+        if quiet and ep == 2:
+            raise RuntimeError("offline")
+        return _Result(ep), "nova", None, None
+
+    pb._resolve_episode = fake_resolve
+    pb.download_video = lambda *a, **kw: None
+    pb._print_info = lambda title, detail=None: messages.append(title)
+    hist.set_history = lambda *a, **kw: None
+    dl.create = lambda data: 1
+    dl.update = lambda *a, **kw: None
+    try:
+        pb._play_with_menu({"name": "X", "id": 1}, 1, 1, 2, "S01E01", "", "auto", "best", False, download=True)
+    finally:
+        (pb._resolve_episode, pb.download_video, pb._print_info, hist.set_history, dl.create, dl.update) = orig
+
+    assert resolve_calls == [(1, False), (2, True), (2, False)], resolve_calls
+    assert any("Parallel resolve failed." in message for message in messages), messages
+    print("[ ok ] failed prefetch falls back to sequential resolution")
+
+
+def test_range_download_prefetch_timeout_falls_back():
+    import threading
+
+    import cinnamon.downloads as dl
+    import cinnamon.history as hist
+    import cinnamon.playback as pb
+
+    class _Result:
+        subtitle_url = None
+        hide_subs = False
+        referer = None
+        user_agent = None
+
+        def __init__(self, ep):
+            self.title = f"X S01E{ep:02d}"
+            self.m3u8_url = f"https://cdn/e{ep}.m3u8"
+
+    release = threading.Event()
+    resolve_calls = []
+    messages = []
+    orig = (
+        pb._resolve_episode,
+        pb.download_video,
+        pb._print_info,
+        pb.PREFETCH_WAIT,
+        hist.set_history,
+        dl.create,
+        dl.update,
+    )
+
+    def fake_resolve(show, season, ep, name, scraper, quality, download, **kw):
+        quiet = bool(kw.get("quiet"))
+        resolve_calls.append((ep, quiet))
+        if quiet and ep == 2:
+            release.wait(2)
+            return _Result(ep), "nova", None, None
+        return _Result(ep), "nova", None, None
+
+    pb._resolve_episode = fake_resolve
+    pb.download_video = lambda *a, **kw: None
+    pb._print_info = lambda title, detail=None: messages.append(title)
+    pb.PREFETCH_WAIT = 0.05
+    hist.set_history = lambda *a, **kw: None
+    dl.create = lambda data: 1
+    dl.update = lambda *a, **kw: None
+    try:
+        pb._play_with_menu({"name": "X", "id": 1}, 1, 1, 2, "S01E01", "", "auto", "best", False, download=True)
+    finally:
+        (
+            pb._resolve_episode,
+            pb.download_video,
+            pb._print_info,
+            pb.PREFETCH_WAIT,
+            hist.set_history,
+            dl.create,
+            dl.update,
+        ) = orig
+        release.set()
+
+    assert resolve_calls == [(1, False), (2, True), (2, False)], resolve_calls
+    assert any("Parallel resolve timed out." in message for message in messages), messages
+    print("[ ok ] slow prefetch times out and falls back to sequential resolution")
+
+
+def test_range_download_prefetch_expiry_falls_back():
+    import cinnamon.downloads as dl
+    import cinnamon.history as hist
+    import cinnamon.playback as pb
+
+    class _Result:
+        subtitle_url = None
+        hide_subs = False
+        referer = None
+        user_agent = None
+
+        def __init__(self, ep):
+            self.title = f"X S01E{ep:02d}"
+            self.m3u8_url = f"https://cdn/e{ep}.m3u8"
+
+    resolve_calls = []
+    messages = []
+    orig = (
+        pb._resolve_episode,
+        pb.download_video,
+        pb._print_info,
+        pb.PREFETCH_TTL,
+        hist.set_history,
+        dl.create,
+        dl.update,
+    )
+
+    def fake_resolve(show, season, ep, name, scraper, quality, download, **kw):
+        resolve_calls.append((ep, bool(kw.get("quiet"))))
+        return _Result(ep), "nova", None, None
+
+    pb._resolve_episode = fake_resolve
+    pb.download_video = lambda *a, **kw: None
+    pb._print_info = lambda title, detail=None: messages.append(title)
+    pb.PREFETCH_TTL = -1
+    hist.set_history = lambda *a, **kw: None
+    dl.create = lambda data: 1
+    dl.update = lambda *a, **kw: None
+    try:
+        pb._play_with_menu({"name": "X", "id": 1}, 1, 1, 2, "S01E01", "", "auto", "best", False, download=True)
+    finally:
+        (
+            pb._resolve_episode,
+            pb.download_video,
+            pb._print_info,
+            pb.PREFETCH_TTL,
+            hist.set_history,
+            dl.create,
+            dl.update,
+        ) = orig
+
+    assert resolve_calls == [(1, False), (2, True), (2, False)], resolve_calls
+    assert any("Prefetched stream expired." in message for message in messages), messages
+    print("[ ok ] expired prefetched stream is re-resolved sequentially")
+
+
 def test_pressplayz_not_encoded():
     import cinnamon.scrapers.pressplayz as sp
     from cinnamon.errors import ScraperNoStreamError
@@ -690,72 +1283,8 @@ def test_pressplayz_not_encoded():
         pass
 
 
-def test_cornclick_resolve_unpacks_proxy():
-    from urllib.parse import quote
-
-    import cinnamon.scrapers.cornclick as sc
-
-    payload = _json.dumps(
-        {
-            "url": "https://cdn.cc/master.m3u8",
-            "headers": {"Referer": "https://nextgencloudfabric.com/", "Origin": "https://nextgencloudfabric.com"},
-        }
-    )
-    proxy_url = f"https://cornclick.com/v1/proxy?data={quote(payload)}"
-    _fake_requests(
-        sc,
-        {
-            "https://cornclick.com/player/movie/": _json.dumps(
-                {
-                    "sources": [
-                        {"provider": {"id": "vaplayer"}, "quality": "adaptive", "type": "hls", "url": proxy_url}
-                    ],
-                    "subtitles": [],
-                }
-            ),
-        },
-    )
-    res = sc.CornClickScraper().resolve({"show": "Inception", "tv_id": 27205, "media_type": "movie"})
-    assert res.m3u8_url == "https://cdn.cc/master.m3u8", res.m3u8_url
-
-
-def test_cornclick_no_sources():
-    import cinnamon.scrapers.cornclick as sc
-    from cinnamon.errors import ScraperNoStreamError
-
-    _fake_requests(
-        sc,
-        {
-            "https://cornclick.com/player/movie/": _json.dumps({"sources": [], "subtitles": []}),
-        },
-    )
-    try:
-        sc.CornClickScraper().resolve({"show": "X", "tv_id": 1, "media_type": "movie"})
-        assert False, "expected ScraperNoStreamError"
-    except ScraperNoStreamError:
-        pass
-
-
-_MASTER_ITA = (
-    "#EXTM3U\n"
-    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Italiano",DEFAULT=YES,LANGUAGE="ita",'
-    'URI="https://cdn.example/subs/ita.m3u8"\n'
-    "#EXT-X-VERSION:3"
-)
-_MASTER_ITA_AUDIO = (
-    "#EXTM3U\n"
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Italian",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,'
-    'LANGUAGE="ita",URI="https://cdn.example/a/ita.m3u8"\n'
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO,'
-    'LANGUAGE="eng",URI="https://cdn.example/a/eng.m3u8"\n'
-    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="eng",'
-    'URI="https://cdn.example/subs/eng.m3u8"\n'
-    "#EXT-X-VERSION:3"
-)
-
-
 # --------------------------------------------------------------------------
-# new scrapers: rive / allanime / miruro offline tests
+# new scrapers: rive offline tests
 # --------------------------------------------------------------------------
 
 
@@ -828,83 +1357,6 @@ def test_rive_no_sources():
     print("[ ok ] rive raises when no provider carries a source")
 
 
-def _vidnest_envelope(secret, payload, nonce):
-    import base64 as _b64
-    import hashlib as _hl
-
-    from Crypto.Cipher import AES
-
-    key = _hl.sha256(f"{nonce}|{secret}".encode()).digest()
-    iv = b"vidnest-iv12"
-    cipher = AES.new(key, AES.MODE_GCM, nonce=iv)
-    ct, tag = cipher.encrypt_and_digest(_json.dumps(payload).encode())
-    blob = _b64.urlsafe_b64encode(iv + ct + tag).decode().rstrip("=")
-    return _json.dumps({"v": 2, "n": nonce, "d": blob})
-
-
-def test_vidnest_resolve_movie():
-    import cinnamon.scrapers.vidnest as sv
-
-    class _VidnestSession:
-        headers = {}
-
-        def get(self, url, **kw):
-            params = kw.get("params") or {}
-            if "allmovies" in url:
-                return _Resp(
-                    _vidnest_envelope(
-                        sv._SECRET,
-                        {
-                            "streams": [
-                                {
-                                    "language": "Hindi",
-                                    "url": "https://krico.example/hls/hindi",
-                                    "headers": {"Referer": "https://slast.example/"},
-                                },
-                                {
-                                    "language": "English",
-                                    "url": "https://krico.example/hls/english",
-                                    "headers": {"Referer": "https://slast.example/"},
-                                },
-                            ]
-                        },
-                        params.get("_n", ""),
-                    )
-                )
-            if "krico.example" in url:
-                return _Resp("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv.m3u8\n")
-            return _Resp("{}", 404)
-
-    sv.requests.Session = lambda: _VidnestSession()
-    res = sv.VidNestScraper().resolve({"show": "Inception", "tv_id": 27205, "media_type": "movie"})
-    assert res.m3u8_url == "https://krico.example/hls/english", res.m3u8_url
-    assert res.referer == "https://slast.example/"
-    assert "allmovies" in res.title
-    print("[ ok ] vidnest decrypts the GCM envelope and picks the English allmovies stream")
-
-
-def test_vidnest_allmovies_down():
-    """yflix/rogflix hand out blank-image slideshows that still look like
-    valid HLS, so vidnest must never fall back to them: a dead allmovies
-    means no stream at all."""
-    import cinnamon.scrapers.vidnest as sv
-    from cinnamon.errors import ScraperNoStreamError
-
-    class _VidnestSession:
-        headers = {}
-
-        def get(self, url, **kw):
-            return _Resp("{}", 503)
-
-    sv.requests.Session = lambda: _VidnestSession()
-    try:
-        sv.VidNestScraper().resolve({"show": "BB", "tv_id": 1396, "media_type": "tv", "season": 1, "episode": 1})
-        assert False, "expected ScraperNoStreamError"
-    except ScraperNoStreamError:
-        pass
-    print("[ ok ] vidnest raises when allmovies is down (no decoy fallbacks)")
-
-
 def test_vidfast_resolve_tv():
     """vidfast.vc chain: page token -> enc-dec.app stages -> mirror list ->
     master. The first mirror serves placeholder segments, so the second one
@@ -918,7 +1370,7 @@ def test_vidfast_resolve_tv():
 
         def get(self, url, params=None, stream=False, **kw):
             if url.startswith("https://vidfast.vc/tv/"):
-                return _Resp(r'player = {\"en\":\"TOK-abc\"}')
+                return _Resp(r"player = {\"en\":\"TOK-abc\"}")
             if url == "https://enc-dec.app/api/enc-vidfast":
                 if str((params or {}).get("stage")) == "1":
                     body = {"status": 200, "result": {"stage1": "https://vidfast.vc/cipher/1", "token": "csrf-1"}}
@@ -1003,135 +1455,6 @@ def test_vidfast_not_in_catalog():
     except ScraperNoStreamError:
         pass
     print("[ ok ] vidfast reports missing titles without falling over")
-
-
-def test_allanime_resolve_anime():
-    import cinnamon.scrapers.allanime as sa
-
-    class _AllAnimeSession:
-        headers = {}
-
-        def post(self, url, **kw):
-            body = kw.get("json") or {}
-            variables = body.get("variables") or {}
-            if "episodeString" in variables:
-                return _Resp(
-                    _json.dumps(
-                        {
-                            "data": {
-                                "episode": {
-                                    "episodeString": "1",
-                                    "sourceUrls": [
-                                        {"sourceUrl": "https://allanime.day/clock/ak/1.json", "sourceName": "Ak"}
-                                    ],
-                                }
-                            }
-                        }
-                    )
-                )
-            return _Resp("{}")
-
-        def get(self, url, **kw):
-            if "clock" in url or "ak" in url:
-                return _Resp(
-                    _json.dumps(
-                        {
-                            "result": {
-                                "links": [{"link": "https://cdn.anime/stream.m3u8", "resolutionStr": "1080p"}],
-                                "headers": {"Referer": "https://allanime.day/"},
-                            }
-                        }
-                    )
-                )
-            return _Resp("{}", 404)
-
-    sa.requests.Session = _AllAnimeSession
-    res = sa.AllAnimeScraper().resolve({"show": "Frieren", "allanime_id": "abc123", "episode": 1, "translation": "sub"})
-    assert res.m3u8_url == "https://cdn.anime/stream.m3u8", res.m3u8_url
-    assert "Frieren" in res.title
-
-
-def test_allanime_no_episodes():
-    import cinnamon.scrapers.allanime as sa
-    from cinnamon.errors import ScraperNoStreamError
-
-    class _EmptySession:
-        headers = {}
-
-        def post(self, url, **kw):
-            return _Resp(_json.dumps({"data": {"episode": {"sourceUrls": []}}}))
-
-        def get(self, url, **kw):
-            return _Resp("{}", 404)
-
-    sa.requests.Session = _EmptySession
-    try:
-        sa.AllAnimeScraper().resolve({"show": "X", "allanime_id": "abc", "episode": 1})
-        assert False, "expected ScraperNoStreamError"
-    except ScraperNoStreamError:
-        pass
-
-
-def test_miruro_resolve_anime():
-    import cinnamon.scrapers.miruro as sm
-
-    fake = _FakeSession()
-    fake.routes = {
-        "https://miruro2-kappa.vercel.app/episodes/12345": _json.dumps(
-            [{"id": "ep1", "number": 1.0, "category": "sub", "title": "Ep 1"}]
-        ),
-    }
-    # The pipe API returns obfuscated data; mock it to return plain JSON
-    pipe_resp = {"streams": [{"url": "https://cdn.miruro/stream.m3u8", "type": "hls"}]}
-
-    def fake_get(url, **kw):
-        if "episodes" in url:
-            return _Resp(fake.routes.get(url, "{}"))
-        if "pipe" in url:
-            # Return plain JSON (the scraper handles both obfuscated and plain)
-            return _Resp(_json.dumps(pipe_resp))
-        return _Resp("{}", 404)
-
-    class _MiruroSession:
-        headers = {}
-
-        def get(self, url, **kw):
-            return fake_get(url, **kw)
-
-    sm.requests.Session = _MiruroSession
-    res = sm.MiruroScraper().resolve({"show": "Frieren", "anilist_id": 12345, "episode": 1, "translation": "sub"})
-    assert res.m3u8_url == "https://cdn.miruro/stream.m3u8", res.m3u8_url
-    assert "Frieren" in res.title
-
-
-def test_miruro_no_episodes():
-    import cinnamon.scrapers.miruro as sm
-    from cinnamon.errors import ScraperNoStreamError
-
-    class _EmptySession:
-        headers = {}
-
-        def get(self, url, **kw):
-            return _Resp("[]")
-
-    sm.requests.Session = _EmptySession
-    try:
-        sm.MiruroScraper().resolve({"show": "X", "anilist_id": 99999, "episode": 1})
-        assert False, "expected ScraperNoStreamError"
-    except ScraperNoStreamError:
-        pass
-
-
-def test_miruro_deobfuscate():
-    import cinnamon.scrapers.miruro as sm
-
-    # Round-trip: obfuscate then deobfuscate
-    original = {"episodeId": "ep1", "category": "sub"}
-    payload = sm._obfuscate_payload(original)
-    assert isinstance(payload, str)
-    decrypted = sm._deobfuscate_response(payload.encode())
-    parsed = _json.loads(decrypted)
-    assert parsed == original
 
 
 def test_player_mpv_subtitle_flags():
@@ -1364,9 +1687,80 @@ def test_download_video_english_flags():
         assert "--sub-langs en.*" in joined
         assert "--embed-subs" in joined
         assert "--no-playlist" in joined
+        assert "--newline" in joined
         assert "--referer https://ref/" in joined
     finally:
         sp._ytdlp_path, sp.subprocess.Popen = orig_path, orig_popen
+
+
+def test_download_video_completion_panel():
+    """Successful downloads end with the same success panel style as the rest
+    of the app, and report the final media file rather than yt-dlp's raw
+    'Done — name' line."""
+    import contextlib
+    import io
+
+    import cinnamon.player as sp
+
+    tmp = tempfile.mkdtemp()
+    final = os.path.join(tmp, "Test.mp4")
+    with open(final, "wb") as f:
+        f.write(b"x" * 2048)
+
+    lines = [
+        "[download]   0.0% of ~ 1.0MiB at 1.0MiB/s ETA 00:10\n",
+        "[download]  50.0% of ~ 1.0MiB at 1.0MiB/s ETA 00:05\n",
+        "[download] 100.0% of ~ 1.0MiB at 1.0MiB/s ETA 00:00\n",
+        f'[Merger] Merging formats into "{final}"\n',
+    ]
+
+    class _FakeStdout:
+        def __iter__(self):
+            return iter(lines)
+
+    class _FakeProc:
+        returncode = 0
+        stdout = _FakeStdout()
+
+        def wait(self):
+            return 0
+
+    orig_path, orig_popen = sp._ytdlp_path, sp.subprocess.Popen
+    sp._ytdlp_path = lambda: "/usr/bin/yt-dlp"
+    sp.subprocess.Popen = lambda cmd, **kw: _FakeProc()
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            path = sp.download_video("https://x/master.m3u8", title="Test", output_dir=tmp)
+    finally:
+        sp._ytdlp_path, sp.subprocess.Popen = orig_path, orig_popen
+
+    output = buf.getvalue()
+    assert path == final, path
+    assert "Saving to:" in output, output
+    assert "Download complete!" in output, output
+    assert "Done —" not in output, output
+    assert final in output, output
+    assert "Size:" in output, output
+    print("[ ok ] download completion panel names the saved file")
+
+
+def test_download_progress_parses_speed():
+    """The download row must receive yt-dlp's live speed, not just size/ETA."""
+    import cinnamon.player as sp
+
+    pct, size, speed, eta = sp._parse_download_progress("[download]  12.3% of ~ 4.56GiB at 5.67MiB/s ETA 01:02")
+    assert pct == 12.3
+    assert size == "4.56GiB"
+    assert speed == "5.67MiB/s"
+    assert eta == "01:02"
+
+    pct, size, speed, eta = sp._parse_download_progress("[download] 100% of 1.0MiB in 00:10")
+    assert pct == 100.0
+    assert size == "1.0MiB"
+    assert speed == ""
+    assert eta == ""
+    print("[ ok ] download progress parses speed and ETA")
 
 
 def test_download_video_usage_error_surfaced():
@@ -1481,6 +1875,20 @@ _MUXED_ENC_PLAYLIST = (
     '#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example/enc.key",IV=0x00000000000000000000000000000000\n'
     "#EXTINF:10.0,\n"
     "https://cdn.example/seg/0001.ts\n"
+)
+_MASTER_ITA = (
+    "#EXTM3U\n"
+    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Italiano",DEFAULT=YES,LANGUAGE="ita",'
+    'URI="https://cdn.example/subs/ita.m3u8"\n'
+    "#EXT-X-VERSION:3"
+)
+_MASTER_ITA_AUDIO = (
+    "#EXTM3U\n"
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Italian",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,'
+    'LANGUAGE="ita",URI="https://cdn.example/a/ita.m3u8"\n'
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO,'
+    'LANGUAGE="eng",URI="https://cdn.example/a/eng.m3u8"\n'
+    "#EXT-X-VERSION:3"
 )
 _MPD_ITA = (
     '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011">'
@@ -1915,19 +2323,19 @@ def test_next_scraper_name():
     """Skip chain: exclude tried scrapers, and return None once all are
     exhausted. An explicit --scraper never auto-falls back, so skip is hidden
     once it (and its anime partner, when applicable) has been tried."""
-    names = ["nova", "dulo", "cornclick", "pressplayz", "anime", "anikoto"]
+    names = ["nova", "vidfast", "pressplayz", "rive", "hianime", "anikoto"]
     old = pb.list_scrapers
     try:
         pb.list_scrapers = lambda: [{"name": n, "description": n, "builtin": True} for n in names]
         assert pb._next_scraper_name([]) == "nova"
-        assert pb._next_scraper_name(["nova"]) == "dulo"
-        assert pb._next_scraper_name(["nova", "dulo", "cornclick", "pressplayz"]) == "anime"
+        assert pb._next_scraper_name(["nova"]) == "vidfast"
+        assert pb._next_scraper_name(["nova", "vidfast", "pressplayz", "rive"]) == "hianime"
         assert pb._next_scraper_name(names) is None
         # Explicit --scraper only falls back to its anime partner.
         assert pb._next_scraper_name(["nova"], "nova") is None
-        assert pb._next_scraper_name(["anime"], "anime") == "anikoto"
-        assert pb._next_scraper_name(["anime", "anikoto"], "anime") is None
-        assert pb._next_scraper_name(["anikoto"], "anime") == "anime"
+        assert pb._next_scraper_name(["hianime"], "hianime") == "anikoto"
+        assert pb._next_scraper_name(["hianime", "anikoto"], "hianime") is None
+        assert pb._next_scraper_name(["anikoto"], "hianime") == "hianime"
         print("[ ok ] skip chain excludes used scrapers and keeps the anime pair")
     finally:
         pb.list_scrapers = old
@@ -1936,7 +2344,7 @@ def test_next_scraper_name():
 def test_choose_quality_only_real():
     """The quality menu must offer only qualities the resolved stream's master
     advertises (plus best/worst) — no more hardcoded 480p/720p for sources
-    whose masters only carry 1080p (the dulo case)."""
+    whose masters only carry 1080p."""
     from cinnamon.scrapers.base import ScraperResult
 
     picked = []
@@ -1961,6 +2369,88 @@ def test_choose_quality_only_real():
         print("[ ok ] quality menu offers only real qualities (no phantom 480p)")
     finally:
         pb._master_resolutions, pb._select = old
+
+
+def test_select_type_to_filter():
+    """Typing on a searchable select narrows the list live and Enter picks the
+    filtered row — no separate search prompt/button."""
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    choices = [f"E{i:02d}  Ep {i}" for i in range(1, 21)]
+    with create_pipe_input() as inp:
+        inp.send_text("17\r")
+        result = ui._select(
+            "Pick:",
+            choices=choices,
+            use_search_filter=True,
+            input=inp,
+            output=DummyOutput(),
+        )
+    assert result == "E17  Ep 17", result
+    print("[ ok ] select filters instantly on typed digits")
+
+
+def test_episode_picker_type_to_filter():
+    """The TMDB episode picker passes use_search_filter and has no synthetic
+    '[Search episodes...]' row in its choices."""
+    import cinnamon.history as history
+
+    calls = []
+    picked_ep = {"episode_number": 2, "name": "Ep 2"}
+    picks = iter([2, picked_ep])
+    played = []
+
+    def fake_select(prompt, choices, default=None, **kwargs):
+        calls.append((prompt, list(choices), kwargs))
+        return next(picks)
+
+    old = (pb._select, pb._play_with_menu, history.get_history)
+    try:
+        pb._select = fake_select
+        pb._play_with_menu = lambda show, season, ep, ep_end, ep_name, *a, **k: played.append((season, ep))
+        history.get_history = lambda name: []
+        pb._interactive_episode_picker(
+            _FakeTMDB(),
+            {"name": "ZZZ Inline Filter Test", "id": 99},
+            "nova",
+            "auto",
+            "best",
+            False,
+        )
+    finally:
+        pb._select, pb._play_with_menu, history.get_history = old
+
+    season_prompt, _, _ = calls[0]
+    ep_prompt, ep_choices, kwargs = calls[1]
+    assert season_prompt == "Select a season:", season_prompt
+    assert ep_prompt == "Season 2 - Select an episode:", ep_prompt
+    assert kwargs.get("use_search_filter") is True, kwargs
+    assert all(getattr(c, "value", None) != "__search__" for c in ep_choices)
+    assert [c.title for c in ep_choices] == ["E01  Ep 1", "E02  Ep 2", "E03  Ep 3"]
+    assert played == [(2, 2)], played
+    print("[ ok ] episode picker is type-to-filter with no search row")
+
+
+def test_anime_flow_rejects_unavailable_filtered_episode():
+    """A filtered pick can point at a disabled future row; the anime flow must
+    refuse it and re-open the list instead of resolving a nonexistent episode."""
+    picks = iter([9.0, 2.0])
+    played = []
+
+    def fake_select(prompt, choices, default=None, **kwargs):
+        return next(picks)
+
+    old = (pb._select, pb._play_with_menu)
+    try:
+        pb._select = fake_select
+        pb._play_with_menu = lambda show, season, ep, *a, **k: played.append(ep)
+        pb._run_anime_flow("ZZZ Filter Test", {"1|sub": [1.0, 2.0]}, hianime_id=999)
+    finally:
+        pb._select, pb._play_with_menu = old
+
+    assert played == [2], played
+    print("[ ok ] anime flow ignores filtered episodes the source lacks")
 
 
 def test_post_play_menu_skip_and_quality():
@@ -1999,7 +2489,7 @@ def test_post_play_menu_skip_and_quality():
     def gs(name):
         if name == "nova":
             return _Fail()
-        if name in ("dulo", "cornclick"):
+        if name in ("vidfast", "pressplayz"):
             return _Good(name)
         return None
 
@@ -2019,8 +2509,8 @@ def test_post_play_menu_skip_and_quality():
         pb.get_scraper = gs
         pb.list_scrapers = lambda: [
             {"name": "nova", "description": "f", "builtin": True},
-            {"name": "dulo", "description": "g", "builtin": True},
-            {"name": "cornclick", "description": "h", "builtin": True},
+            {"name": "vidfast", "description": "g", "builtin": True},
+            {"name": "pressplayz", "description": "h", "builtin": True},
         ]
         pb._master_resolutions = lambda url, referer, user_agent=None: []
         pb._select = fake_select
@@ -2030,9 +2520,9 @@ def test_post_play_menu_skip_and_quality():
         # -> menu quality -> menu quit
         pb._play_movie({"name": "The Movie", "id": 10, "title": "The Movie"}, None, None, None, False)
         assert plays and len(plays) == 3, plays
-        # nova fails first each round; dulo plays, gets skipped, so the second
-        # and third rounds land on cornclick.
-        assert resolves == ["nova", "dulo", "nova", "cornclick", "nova", "cornclick"], resolves
+        # nova fails first each round; vidfast plays, gets skipped, so the
+        # second and third rounds land on pressplayz.
+        assert resolves == ["nova", "vidfast", "nova", "pressplayz", "nova", "pressplayz"], resolves
         print("[ ok ] post-play menu: skip moves to next scraper, replay keeps it, quit exits")
     finally:
         (
@@ -2105,7 +2595,14 @@ def test_history_list():
 
 
 def test_scrapers_list():
+    from cinnamon.scrapers import list_scrapers
+
+    names = {item["name"] for item in list_scrapers()}
+    assert "hianime" in names, names
+    for retired in ("dulo", "cornclick", "vidnest", "anime", "allanime", "miruro"):
+        assert retired not in names, (retired, names)
     _run("scrapers", ["scrapers"], "")
+    print("[ ok ] scraper registry: hianime on, retired sources off")
 
 
 def test_config_show():
@@ -2164,6 +2661,10 @@ def main():
     test_watch_movie_fallback_chain()
     test_watch_combined_query_movie()
     test_watch_combined_query_tv()
+    test_watch_count_tv()
+    test_watch_count_movie()
+    test_search_count_tv()
+    test_anime_count()
     test_anime_flow()
     test_anime_flow_multi_season()
     test_anime_flow_ep_flag_runs_once()
@@ -2171,37 +2672,36 @@ def main():
     test_anikoto_resolve_chain()
     test_anikoto_resolve_server_fallback()
     test_anikoto_resolve_all_servers_dead()
-    test_dulo_resolve_movie()
-    test_dulo_resolve_tv()
-    test_dulo_no_sources()
-    test_dulo_sse_error_event()
-    test_dulo_session_403()
     test_nova_resolve_tv_with_subtitle()
     test_pressplayz_resolve_movie()
     test_pressplayz_restricted_edge_retried()
     test_range_download_saves_history_with_played_scraper()
+    test_range_download_prefetches_next_episode()
+    test_range_download_prefetch_failure_falls_back()
+    test_range_download_prefetch_timeout_falls_back()
+    test_range_download_prefetch_expiry_falls_back()
     test_pressplayz_not_encoded()
     test_resolve_abandons_hung_scraper()
-    test_cornclick_resolve_unpacks_proxy()
-    test_cornclick_no_sources()
     test_rive_resolve_movie()
     test_rive_resolve_tv()
     test_rive_no_sources()
-    test_vidnest_resolve_movie()
-    test_vidnest_allmovies_down()
     test_vidfast_resolve_tv()
     test_vidfast_not_in_catalog()
-    test_allanime_resolve_anime()
-    test_allanime_no_episodes()
-    test_miruro_resolve_anime()
-    test_miruro_no_episodes()
-    test_miruro_deobfuscate()
+    test_hianime_parse_search()
+    test_hianime_episode_and_server_parsing()
+    test_hianime_resolve_chain()
+    test_embed_payload_decoders()
+    test_keyless_cinemeta_fallback()
+    test_keyless_client_falls_back()
+    test_get_tmdb_uses_keyless_fallback()
     test_player_mpv_subtitle_flags()
     test_player_strip_embedded_subtitles()
     test_player_audio_eng_only()
     test_player_inject_sub_track()
     test_player_vlc_flags()
     test_download_video_english_flags()
+    test_download_progress_parses_speed()
+    test_download_video_completion_panel()
     test_download_video_usage_error_surfaced()
     test_audio_group_and_mpd()
     test_audio_muxed_ts()
@@ -2215,6 +2715,9 @@ def main():
     test_master_resolutions_parse()
     test_next_scraper_name()
     test_choose_quality_only_real()
+    test_select_type_to_filter()
+    test_episode_picker_type_to_filter()
+    test_anime_flow_rejects_unavailable_filtered_episode()
     test_post_play_menu_skip_and_quality()
     test_termux_conf_strips_sub_auto_all()
     test_download_subtitle_vtt_extension()

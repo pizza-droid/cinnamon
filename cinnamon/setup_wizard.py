@@ -33,7 +33,7 @@ def _setup_wizard():
             api_key = _setup_api_key()
     else:
         console.print("  No TMDB API key found.")
-        console.print("  [dim]Without it, search & watch use an experimental 2embed proxy (less reliable).[/dim]")
+        console.print("  [dim]Without it, search & watch use an experimental 2embed proxy (Cinemeta as backup).[/dim]")
         if Confirm.ask("  Add a TMDB API key now?", default=True):
             api_key = _setup_api_key()
         else:

@@ -29,7 +29,8 @@ way, the search is just less reliable without a key.
 | `cinnamon/setup_wizard.py` | First-run setup flow |
 | `cinnamon/scrapers/` | One file per scraper, registered in `scrapers/__init__.py` |
 | `cinnamon/tmdb.py` | TMDB client (needs API key) |
-| `cinnamon/embedapi.py` | Keyless TMDB-mirror search fallback (`EmbedClient`) |
+| `cinnamon/embedapi.py` | Keyless 2embed metadata client (`EmbedClient`) |
+| `cinnamon/keyless.py` | Keyless metadata fallback to Cinemeta when 2embed is down (`KeylessClient`) |
 | `cinnamon/config.py` | Config dir handling + settings |
 | `cinnamon/history.py` / `downloads.py` | Watch history and download tracking |
 | `tests/` | Test suites (see below) |
@@ -94,7 +95,7 @@ Online end-to-end test: 216 real titles through `watch --info-only`, each in
 its own isolated config dir, 8 at a time. Needs network, takes a few minutes.
 The corpus of `(tmdb_id, kind, label)` entries comes from the keyless search
 so the ids are real. If you add entries, generate them the same way with the
-`EmbedClient` search, don't guess ids.
+`KeylessClient` search, don't guess ids.
 
 Run both before opening a PR and say what you ran in the description.
 
